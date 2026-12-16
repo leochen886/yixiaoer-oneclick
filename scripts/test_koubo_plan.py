@@ -181,7 +181,8 @@ class CutPlanTests(unittest.TestCase):
                     "proofreading":{"input_mode":"deepseek_audio_first"}, "hook_title":"早起有多早？"}), encoding="utf-8")
                 return record
 
-            def mock_render(video, work, index, fps, keep, frames, hook_filter):
+            def mock_render(video, work, index, fps, keep, frames, hook_filter, *, full):
+                self.assertFalse(full, "桌面入口继续使用原有版式")
                 self.assertEqual((keep, frames), ([[0,13],[52,78]], 30))
                 self.assertEqual((work / "hook.txt").read_text(encoding="utf-8"), "早起有多早")
                 self.assertNotIn("早起有多早", (work / "captions.srt").read_text(encoding="utf-8"))

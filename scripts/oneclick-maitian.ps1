@@ -8,7 +8,7 @@
 
   与「视频号一键发布」并行、互不影响，原路径照常可用作备份。
   流程：剪口播（koubo.py）剪好成片 → 无头唤起 Claude 助手
-        → 助手按麦田口播流程写八平台文案、选封面 → 麦田发八个平台
+        → 助手按麦田当前启用的平台写文案、选封面并分发
         → 取链接，结果推飞书/大屏。
 
   全自动，不中途确认；用户唯一动作就是拖入原片。
@@ -65,11 +65,11 @@ $prompt = @"
 
 原片路径（完整）：$videoPath
 
-请严格按 $SkillPath 的流程，把这条原片剪好并发布到八个平台（B站/抖音/小红书/视频号/YouTube/X/Instagram/Threads）：
+请严格按 $SkillPath 的流程，把这条原片剪好，只发布到麦田当前启用的平台。平台设置由用户在系统页管理，发布任务只读这些设置。任何自动修复、重试、手工补交和取链接都必须跳过已停用平台，禁止修改平台开关或绕过停用状态。
 1. 先运行 node scripts/koubo-publish.mjs start "$videoPath" 开始剪片（或接续已有工程）。
 2. 校对字幕与剪点，需要时用 --cut-report 重导。
 3. node scripts/koubo-publish.mjs prepare "$videoPath" "<剪辑记录>" "<封面秒数>" "<上行>" "<主标题>" 生成成片、字幕、封面。
-4. 按 skills/maitian-publish/SKILL.md 模板写八个平台的发布素材.md。
+4. 按 skills/maitian-publish/SKILL.md 模板，只给入口返回的 enabledPlatforms 写发布素材.md。
 5. node src/make-publish.mjs ... 与 node scripts/koubo-publish.mjs publish "$videoPath"。
 6. node scripts/koubo-publish.mjs receipt "$videoPath"。
 
@@ -87,7 +87,7 @@ Write-Host ''
 Write-Host '  一键发布（麦田）' -ForegroundColor Cyan
 Write-Host '  ----------------------------------------' -ForegroundColor DarkGray
 Write-Host ("  原片  ：{0}" -f $videoPath)
-Write-Host '  目标  ：B站 / 抖音 / 小红书 / 视频号 / YouTube / X / Instagram / Threads'
+Write-Host '  目标  ：麦田系统页中已启用的平台'
 Write-Host ''
 
 Push-Location $MaitianRoot

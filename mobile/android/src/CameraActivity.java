@@ -1,0 +1,370 @@
+package cn.yaojin.camera;
+
+import android.Manifest;
+import android.app.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.util.*;
+import org.json.*;
+
+public final class CameraActivity extends Activity implements TextureView.SurfaceTextureListener {
+    static final int GOLD=0xffffd361, WHITE=0xffffffff, DIM=0xffa6b3bf, INK=0xff0d1116;
+    final Lens lens=new Lens();
+    final Handler main=new Handler(Looper.getMainLooper());
+    File draft;
+    TextureView live;
+    VideoView replay;
+    FrameLayout preview, root;
+    TextView title, status, record, action, flip, history, help, timer, logo, guide, subtitle, redo;
+    OrientationEventListener motion;
+    long started;
+    int angle;
+    boolean back, scanning, resumed, busy, reviewing, denied;
+    int dp(float d){return (int)(d*getResources().getDisplayMetrics().density+.5);}
+    void toast(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
+    GradientDrawable pill(int color,int radius){
+        GradientDrawable bg=new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(radius));
+        return bg;
+    }
+    TextView label(FrameLayout parent,String value,int sp,int fg,int gravity,int w,int h,int x,int y){
+        TextView t=new TextView(this);
+        t.setText(value);
+        t.setTextSize(sp);
+        t.setTextColor(fg);
+        t.setGravity(Gravity.CENTER);
+        t.setIncludeFontPadding(false);
+        FrameLayout.LayoutParams pos=new FrameLayout.LayoutParams(w<=0?w:dp(w),dp(h),gravity);
+        if((gravity&Gravity.HORIZONTAL_GRAVITY_MASK)==Gravity.RIGHT)pos.rightMargin=dp(x);
+        else pos.leftMargin=dp(x);
+        if((gravity&Gravity.VERTICAL_GRAVITY_MASK)==Gravity.BOTTOM)pos.bottomMargin=dp(y);
+        else pos.topMargin=dp(y);
+        parent.addView(t,pos);
+        return t;
+    }
+    void visible(View view,boolean b){view.setVisibility(b?View.VISIBLE:View.GONE);}
+    void button(TextView t,int bg,Runnable r){
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setBackground(pill(bg,30));
+        t.setOnClickListener(v->r.run());
+    }
+    @Override public void onCreate(Bundle state){
+        super.onCreate(state);
+        draft=new File(getFilesDir(),"draft.mp4");
+        reviewing=draft.exists() && draft.length()>0;
+        root=new FrameLayout(this);
+        root.setBackgroundColor(INK);
+        setContentView(root);
+        if(Build.VERSION.SDK_INT>=30) getWindow().setDecorFitsSystemWindows(false);
+        if(Build.VERSION.SDK_INT>=30) root.setOnApplyWindowInsetsListener((v,in)->{
+            Insets s=in.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+            v.setPadding(s.left,s.top,s.right,s.bottom);return in;
+        });
+        preview=new FrameLayout(this);
+        preview.setBackgroundColor(Color.BLACK);
+        root.addView(preview,new FrameLayout.LayoutParams(1,1,Gravity.CENTER_HORIZONTAL|Gravity.TOP));
+        root.addOnLayoutChangeListener((v,a,b,c,d,e,f,g,h)->fit());
+        live=new TextureView(this);
+        preview.addView(live);
+        live.setSurfaceTextureListener(this);
+        replay=new VideoView(this);
+        preview.addView(replay,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+        replay.setOnPreparedListener(mp->{mp.setLooping(false);mp.seekTo(1);});
+        replay.setOnCompletionListener(mp->{mp.seekTo(1);help.setText("点击画面播放");});
+        replay.setOnErrorListener((mp,w,e)->{help.setText("原片无法播放，请重新录制");return true;});
+        preview.setOnClickListener(v->{
+            if(!reviewing || scanning)return;
+            if(replay.isPlaying()){replay.pause();help.setText("点击画面继续播放");}
+            else { replay.start();help.setText("点击画面暂停"); }
+        });
+        final int TL=Gravity.TOP|Gravity.LEFT,TR=Gravity.TOP|Gravity.RIGHT;
+        final int TC=Gravity.TOP|Gravity.CENTER_HORIZONTAL,BC=Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL;
+        logo=label(root,"咬金拍",20,WHITE,TL,86,52,8,0);
+        logo.setTypeface(Typeface.DEFAULT_BOLD);
+        title=label(root,"前置  /  9:16",12,DIM,TC,126,52,0,0);
+        history=label(root,"发送记录",13,GOLD,TR,86,46,8,3);
+        history.setOnClickListener(v->history());
+        guide=label(preview,"─   标题区   ─",11,0xbbffffff,TC,-1,24,0,0);
+        subtitle=label(preview,"─   字幕区   ─",11,0xbbffffff,TC,-1,24,0,0);
+        for(TextView t:new TextView[]{guide,subtitle})t.setShadowLayer(4,0,1,Color.BLACK);
+        help=label(preview,"",14,WHITE,BC,-1,42,0,0);
+        help.setShadowLayer(6,0,1,Color.BLACK);
+        timer=label(preview,"●  00:00",15,WHITE,TC,112,34,0,12);
+        timer.setBackground(pill(0xcebf3233,17));
+        status=label(root,"",13,DIM,BC,-1,36,0,88);
+        status.setOnClickListener(v->{if(!lens.recording())history();});
+        record=label(root,"",18,WHITE,BC,72,72,0,10);
+        record.setOnClickListener(v->capture());
+        flip=label(root,"切换镜头",14,WHITE,Gravity.BOTTOM|Gravity.LEFT,92,46,16,22);
+        button(flip,0xff212930,()->{ back=!back;open(); });
+        action=label(root,"连接电脑",14,GOLD,Gravity.BOTTOM|Gravity.RIGHT,92,46,16,22);
+        button(action,0xff212930,()->{
+            if(scanning)cancelPair();
+            else if(reviewing && Link.paired(this))submit();
+            else pair();
+        });
+        redo=label(root,"重录",15,WHITE,Gravity.BOTTOM|Gravity.LEFT,102,48,22,22);
+        button(redo,0xff262d36,()->new AlertDialog.Builder(this)
+                .setMessage("放弃这段还没发送的视频？")
+                .setNegativeButton("保留",null).setPositiveButton("重录",(d,i)->{
+                    replay.stopPlayback();
+                    if(draft.exists() && !draft.delete()){toast("请检查手机存储空间");return;}
+                    reviewing=false;open();
+                }).show());
+        motion=new OrientationEventListener(this) {
+            public void onOrientationChanged(int v) {
+                if(v>=0 && !lens.recording())angle=((v+45)/90*90)%360;
+            }
+        };
+        if(!permitted()){
+            requestPermissions(new String[]{Manifest.permission.CAMERA,Manifest.permission.RECORD_AUDIO},7);
+        } else notifications();
+        onNewIntent(getIntent());
+    }
+    void fit(){
+        int usable=root.getHeight()-root.getPaddingTop()-root.getPaddingBottom()-dp(176);
+        if(usable<=0)return;
+        int w=Math.min(root.getWidth()-root.getPaddingLeft()-root.getPaddingRight(),usable*9/16);
+        int h=w*16/9;
+        FrameLayout.LayoutParams box=(FrameLayout.LayoutParams)preview.getLayoutParams();
+        box.width=w;box.height=h;box.topMargin=dp(52)+(usable-h)/2;
+        preview.setLayoutParams(box);
+        guide.setY(h*.13f-dp(12));
+        subtitle.setY(h*.76f-dp(12));
+    }
+    @Override public void onNewIntent(Intent i){
+        super.onNewIntent(i);
+        if(i!=null && i.getBooleanExtra("history",false)){i.removeExtra("history");main.post(this::history);}
+    }
+    boolean permitted(){
+        return checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED &&
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;
+    }
+    void notifications(){
+        if(Build.VERSION.SDK_INT>=33 && !Link.prefs(this).getBoolean("asked",false)) {
+            Link.prefs(this).edit().putBoolean("asked",true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},8);
+        }
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] grants){
+        super.onRequestPermissionsResult(code,permissions,grants);
+        if(code==7){
+            denied=!permitted();
+            if(!denied)notifications();
+            open();
+        }
+    }
+    @Override protected void onResume(){
+        super.onResume();resumed=true;motion.enable();
+        open();
+        Transfer.resume(this);
+        ticker.run();
+    }
+    @Override protected void onPause(){
+        resumed=false;
+        main.removeCallbacks(ticker);
+        motion.disable();
+        if(lens.recording())finishClip();
+        lens.close();
+        replay.stopPlayback();
+        super.onPause();
+    }
+    @Override protected void onDestroy(){
+        lens.reader.shutdownNow();super.onDestroy();
+    }
+    public void onSurfaceTextureAvailable(SurfaceTexture t,int w,int h){if(!lens.ready())open();}
+    public void onSurfaceTextureSizeChanged(SurfaceTexture t,int w,int h){}
+    public void onSurfaceTextureUpdated(SurfaceTexture t){}
+    public boolean onSurfaceTextureDestroyed(SurfaceTexture t){
+        if(lens.recording())finishClip();
+        lens.close();return true;
+    }
+    private final Runnable ticker=new Runnable(){
+        public void run(){
+            if(!resumed)return;
+            if(lens.recording()){
+                long s=(SystemClock.elapsedRealtime()-started)/1000;
+                timer.setText(String.format(Locale.ROOT,"●   %02d:%02d",s/60,s%60));
+            } else if(!scanning && !reviewing && permitted() && lens.ready()){
+                status.setText(Link.paired(CameraActivity.this)?
+                    Link.prefs(CameraActivity.this).getString("latest","电脑已配对  ·  点下方圆键录制"):"首次使用请先连接电脑");
+                title.setText((back?"后置":"前置")+((angle%180==0)?"  /  竖屏":"  /  横屏"));
+            }
+            main.postDelayed(this,500);
+        }
+    };
+
+    void render(){
+        boolean rec=lens.recording(), check=reviewing&&!scanning, paired=Link.paired(this);
+        visible(live,!check);
+        visible(replay,check);
+        visible(guide,!check&&!scanning&&!rec);
+        visible(subtitle,!check&&!scanning&&!rec);
+        visible(timer,rec);
+        visible(action,!rec);
+        visible(redo,check);
+        visible(record,!check&&!scanning);
+        visible(flip,!rec&&!check&&!scanning);
+        visible(history,!rec&&!scanning);
+        GradientDrawable fill=pill(rec?0xffff5959:GOLD,rec?19:36);
+        fill.setStroke(dp(5),INK);
+        GradientDrawable ring=pill(0x00000000,36);
+        ring.setStroke(dp(2),rec?0xffff5959:WHITE);
+        android.graphics.drawable.LayerDrawable bg=new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[]{fill,ring});
+        int gap=rec?dp(13):dp(2);
+        bg.setLayerInset(0,gap,gap,gap,gap);
+        record.setBackground(bg);
+        record.setContentDescription(rec?"停止录制":"开始录制");
+        title.setText(scanning?"扫码配对":check?"原片预览":rec?"录制中":back?"后置":"前置");
+        action.setText(scanning?"取消":check?(paired?"发送":"连接电脑"):paired?"电脑连接":"连接电脑");
+        action.setBackground(pill(check?GOLD:0xff212930,26));
+        action.setTextColor(check?INK:GOLD);
+        FrameLayout.LayoutParams param=(FrameLayout.LayoutParams)action.getLayoutParams();
+        param.width=dp(check?145:92);
+        action.setLayoutParams(param);
+        help.setText(scanning?"对准电脑上的咬金拍配对码":check?"点击画面播放":"");
+        status.setText(scanning?"请保持两端 Tailscale 已连接":check?
+                (paired?"发送后自动发布到麦田已开启的平台":"先配对，原片会保留在手机上"):
+                rec?"再次点击停止录制":"");
+        preview.setKeepScreenOn(rec||scanning);
+    }
+    void open(){
+        if(!resumed||lens.recording())return;
+        lens.close();
+        render();
+        if(!permitted()){
+            status.setText("需要相机和麦克风权限，点录制键授权");return;
+        }
+        if(reviewing&&!scanning){replay.setVideoPath(draft.getPath());return;}
+        if(!live.isAvailable()||busy)return;
+        try{
+            lens.open(live,scanning||back,scanning?this::code:null,()->{
+                if(lens.recording())finishClip();else lens.close();
+                toast("相机被占用，请稍后重试");
+            });
+        }catch(Exception ex){
+            lens.close();status.setText("相机暂不可用，点录制键重试");
+        }
+    }
+    void capture(){
+        if(lens.recording()){finishClip();return;}
+        if(!permitted()){
+            if(denied)startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:"+getPackageName())));
+            else requestPermissions(new String[]{Manifest.permission.CAMERA,Manifest.permission.RECORD_AUDIO},7);
+            return;
+        }
+        if(!lens.ready()){open();if(!lens.ready())return;}
+        if(getFilesDir().getUsableSpace()<100*1024*1024){toast("手机存储空间不足");return;}
+        try {
+            lens.start(draft,angle,this::finishClip);
+            started=SystemClock.elapsedRealtime();
+            timer.setText("●   00:00");
+            render();
+        }catch(Exception error){
+            toast("录制失败，请检查摄像头、麦克风和存储空间");
+            open();
+        }
+    }
+    void finishClip(){
+        if(!lens.recording())return;
+        reviewing=lens.finish()&&draft.length()>0;
+        if(!reviewing){draft.delete();toast("录制未完成，请再录一次");}
+        open();
+    }
+    void submit(){
+        if(scanning||!reviewing||busy)return;
+        replay.stopPlayback();
+        if(!Transfer.submit(this,draft)){toast("无法加入队列，原片已保留");open();return;}
+        reviewing=false;
+        Link.prefs(this).edit().putString("latest","已加入队列，可以继续拍摄").apply();
+        open();
+    }
+    void pair(){
+        if(!permitted()){toast("请先允许相机和麦克风权限");return;}
+        if(Link.paired(this)){
+            new AlertDialog.Builder(this).setTitle("已配对电脑")
+                .setMessage(Link.prefs(this).getString("host","")+"\n\n上传时请保持两端 Tailscale 连接，电脑接收端要运行。")
+                .setPositiveButton("检查连接",(d,i)->new Thread(()->{
+                    try {Link.saved(this).call("GET","/ping",null,0,0,0);main.post(()->toast("电脑在线，可以发送"));}
+                    catch(Exception e){main.post(()->toast("连接失败，检查 Tailscale 和配对状态"));}
+                }).start())
+                .setNeutralButton("重新扫码",(d,i)->startScan()).setNegativeButton("返回",null).show();
+        } else startScan();
+    }
+    void startScan(){replay.stopPlayback();scanning=true;open();}
+    void cancelPair(){if(!busy){scanning=false;open();}}
+    void code(String value){
+        if(busy||!scanning||!resumed)return;
+        busy=true;lens.close();help.setText("已识别，正在连接电脑…");
+        new Thread(()->{
+            try{
+                Link.pair(this,value);
+                main.post(()->{
+                    busy=false;scanning=false;
+                    if(resumed){
+                        toast("配对成功");
+                        Transfer.resume(this);
+                        open();
+                    }
+                });
+            }catch(Exception e){
+                main.post(()->{
+                    busy=false;scanning=false;
+                    open();toast(e instanceof Link.Rejected?e.getMessage():"连接失败，请检查 Tailscale 并重新扫码");
+                });
+            }
+        },"yaojin-pair").start();
+    }
+    void history(){
+        if(lens.recording()||scanning||isFinishing())return;
+        List<String> ids=Transfer.jobs(this);
+        Collections.reverse(ids);
+        StringBuilder rows=new StringBuilder();
+        for(String id:ids){
+            JSONObject job=Transfer.read(this,id);
+            rows.append(android.text.format.DateFormat.format("MM/dd HH:mm",Long.parseLong(id)))
+                .append("   ").append(job.optString("message")).append('\n');
+            JSONArray platforms=job.optJSONArray("results");
+            if(platforms!=null)for(int i=0;i<platforms.length();i++){
+                JSONObject p=platforms.optJSONObject(i);
+                if(p==null) continue;
+                rows.append("   ").append(p.optString("name")).append(" · ").append(p.optString("label")).append('\n');
+                String url=p.optString("url");
+                if(url.startsWith("https://"))rows.append(url).append('\n');
+            }
+            rows.append('\n');
+        }
+        TextView body=new TextView(this);
+        body.setTextSize(15);
+        body.setPadding(dp(23),dp(14),dp(23),dp(14));
+        body.setTextIsSelectable(true);
+        body.setAutoLinkMask(android.text.util.Linkify.WEB_URLS);
+        body.setText(rows.length()>0?rows.toString():"还没有发送过视频。录完后，点「发送」就可以了。");
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(body);
+        AlertDialog.Builder d=new AlertDialog.Builder(this).setTitle("发送记录").setView(scroll)
+                .setNegativeButton("返回",null).setPositiveButton("继续传输",(v,i)->Transfer.resume(this));
+        if(!ids.isEmpty())d.setNeutralButton("清理已发布原片",(v,i)->new AlertDialog.Builder(this)
+                .setMessage("仅删除本机已全部发布成功的原片，电脑原片和记录会保留。")
+                .setNegativeButton("保留",null).setPositiveButton("清理",(x,y)->{
+                    int count=0;
+                    for(String id:ids)if("done".equals(Transfer.read(this,id).optString("state"))&&Transfer.file(this,id).delete())count++;
+                    toast("已清理 "+count+" 条原片");
+                }).show());
+        d.show();
+    }
+    @Override public void onBackPressed(){
+        if(scanning)cancelPair();
+        else if(lens.recording())finishClip();
+        else super.onBackPressed();
+    }
+}

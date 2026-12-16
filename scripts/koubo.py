@@ -29,7 +29,12 @@ from transcribe_funasr import transcribe
 SPEED = Fraction(13, 10)
 PREVIOUS_PORTRAIT_LAYOUT = "portrait-1080x1920-center-4x3-v1"
 EXPORT_LAYOUT = "portrait-1080x1920-center-4x3-v2"
+PHONE_LAYOUT = "portrait-1080x1920-full-v1"
 CAPTION_COLUMNS = 16
+
+
+def requested_layout():
+    return PHONE_LAYOUT if os.environ.get("YAOJIN_LAYOUT") == PHONE_LAYOUT else EXPORT_LAYOUT
 
 
 def probe(source, *, with_layout=False):
@@ -116,7 +121,7 @@ def check_caption_coverage(video, events, duration):
     return audit
 
 
-def write_burn_captions(path, events, columns, *, legacy_layout=False):
+def write_burn_captions(path, events, columns, *, legacy_layout=False, full=False):
     if legacy_layout:
         width, height = 384, 288
         base_size, outline, alignment, margin = 22, 1.2, 2, 30
@@ -127,7 +132,7 @@ def write_burn_captions(path, events, columns, *, legacy_layout=False):
         font = ImageFont.truetype(str(font_path), 54)
         # libass sizes by line height. YaHei Bold has 2703 line units per 2048-unit em.
         base_size = round(54 * 2703 / 2048, 3)
-        outline, alignment, margin = 0, 5, 0
+        outline, alignment, margin = (4 if full else 0), 5, 0
         # The line box is 3 px above the visible glyph center in the approved sample.
         position = r"\pos(540,1458)"
     header = f"""[Script Info]
@@ -166,13 +171,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 def render(source, work, video_index, fps, keep, output_frames, hook_filter=None, *,
-           legacy_layout=False, legacy_srt=False):
+           legacy_layout=False, legacy_srt=False, full=False):
     select = "+".join(f"between(n,{a},{b-1})" for a, b in keep)
     overlays = "ass=captions.ass" + ("," + hook_filter if hook_filter else "")
     if legacy_srt:
         style = "FontName=Microsoft YaHei,Bold=1,FontSize=22,Outline=1.2,Shadow=0,MarginV=30"
         overlays = f"subtitles=captions.srt:force_style='{style}'"
-    if not legacy_layout:
+    if full:
+        # FFmpeg autorotates the phone MP4 before filtering. Fit the entire frame.
+        overlays = ("scale=w='min(1080,2*round(960*iw/ih))':h='min(1920,2*round(540*ih/iw))',"
+                    "setsar=1,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black," + overlays)
+    elif not legacy_layout:
         # FFmpeg autorotates before this crop. Use display proportions for anamorphic inputs.
         sar = "if(gt(sar,0),sar,1)"
         overlays = (f"crop=w='min(iw,ih*4/3/{sar})':h='min(ih,iw*{sar}*3/4)',"
@@ -295,6 +304,10 @@ def compact_word_clock(words, cuts, base_keep, fps):
 
 def export(source, root, min_pause, local_subtitles=False, asr_reference=None, deepseek_audio=None,
            cut_report=None, restore_ids=(), compact_pauses=None):
+    layout = requested_layout()
+    if cut_report and json.loads(cut_report.read_text(encoding="utf-8-sig")).get("layout") == PHONE_LAYOUT:
+        layout = PHONE_LAYOUT
+    full = layout == PHONE_LAYOUT
     if not math.isfinite(min_pause) or min_pause <= 0:
         raise ValueError("停顿阈值必须大于零。")
     if compact_pauses is None:
@@ -357,22 +370,24 @@ def export(source, root, min_pause, local_subtitles=False, asr_reference=None, d
             decision["output_time"] = output_time(decision["source_start"])
         events = caption_events(timed, limit=CAPTION_COLUMNS, end_time=out_seconds)
         write_srt(work / "captions.srt", events)
-        write_burn_captions(work / "captions.ass", events, CAPTION_COLUMNS)
+        write_burn_captions(work / "captions.ass", events, CAPTION_COLUMNS, full=full)
         heading_record = {}
         if cache_dir is not None:
             print("正在用成片口播单独拟黄字，核对候选标题和原话…", flush=True)
             heading_record = edit_hook(retained, hook.get("hook_title"))
             hook_title, hook_context = heading_record["hook_title"], heading_record["hook_context"]
-            hook_filter = hook_overlay(work, hook_title, hook_context)
+            hook_filter = hook_overlay(work, hook_title, hook_context, full=full)
         else:
             hook_title, hook_context, hook_filter = prepare_hook(work, retained, **hook)
+            if full:
+                hook_filter = hook_overlay(work, hook_title, hook_context, full=True)
             if hook_title == hook.get("hook_title") and hook.get("hook_evidence"):
                 heading_record["hook_evidence"] = hook["hook_evidence"]
         proof.setdefault("input_mode", "explicit_reference" if asr_reference else "source_video_only")
         proof["srt_sha256"] = hashlib.sha256((work / "captions.srt").read_bytes()).hexdigest()
         print(f"原片 {duration:.2f} 秒，{float(SPEED)} 倍速成片 {out_seconds:.2f} 秒。正在导出…", flush=True)
         print(f"全片顶部标题：{hook_title}", flush=True)
-        render(source, work, idx, rate, keep, output_frames, hook_filter)
+        render(source, work, idx, rate, keep, output_frames, hook_filter, full=full)
         coverage = check_caption_coverage(work / "render.mp4", events, out_seconds)
 
         name = source.stem + "_cut"
@@ -381,7 +396,7 @@ def export(source, root, min_pause, local_subtitles=False, asr_reference=None, d
         (work / "render.mp4").rename(package / (name + ".mp4"))
         (work / "captions.srt").rename(package / (name + ".srt"))
         report = {**heading_record, "source": source.name, "source_size": source.stat().st_size, "hook_title": hook_title,
-                  "layout": EXPORT_LAYOUT, "hook_context": hook_context,
+                  "layout": layout, "hook_context": hook_context,
                   "source_sha256": proof.get("source_sha256") or file_sha256(source),
                   "caption_coverage": coverage, "video_sha256": file_sha256(package / (name + ".mp4")),
                   "duration": duration, "output_duration": out_seconds,
@@ -455,18 +470,19 @@ def reproduce_legacy_hash(video, srt_bytes, info):
                 raise ValueError("旧记录中的字幕与所选 SRT 不一致。")
         (work / "captions.srt").write_bytes(srt_bytes)
         layout = info.get("layout")
-        legacy_layout = layout not in (EXPORT_LAYOUT, PREVIOUS_PORTRAIT_LAYOUT)
-        write_burn_captions(work / "captions.ass", events, columns, legacy_layout=legacy_layout)
+        full = layout == PHONE_LAYOUT
+        legacy_layout = layout not in (EXPORT_LAYOUT, PREVIOUS_PORTRAIT_LAYOUT, PHONE_LAYOUT)
+        write_burn_captions(work / "captions.ass", events, columns, legacy_layout=legacy_layout, full=full)
         overlay = None
         if info.get("hook_title"):
-            if layout == EXPORT_LAYOUT:
-                overlay = hook_overlay(work, info["hook_title"], info.get("hook_context", ""))
+            if layout in (EXPORT_LAYOUT, PHONE_LAYOUT):
+                overlay = hook_overlay(work, info["hook_title"], info.get("hook_context", ""), full=full)
             else:
                 overlay = previous_hook_overlay(work, info["hook_title"], (width, height) if legacy_layout else None)
         modes = [False] if overlay else ([False, True] if info.get("display_cues") else [True])
         for legacy in modes:
             render(source.resolve(), work, index, rate, keep, round(info["output_duration"] * rate),
-                   overlay, legacy_layout=legacy_layout, legacy_srt=legacy)
+                   overlay, legacy_layout=legacy_layout, legacy_srt=legacy, full=full)
             rebuilt = work / "render.mp4"
             if file_sha256(rebuilt) == actual:
                 return actual
@@ -481,7 +497,7 @@ def verified_export_hash(video, *, handoff=None, from_source=False):
     info = json.loads(report_path.read_text(encoding="utf-8-sig"))
     if not isinstance(info, dict) or not isinstance(info.get("source"), str) or "keep" not in info:
         return None
-    if from_source and info.get("layout") != EXPORT_LAYOUT:
+    if from_source and info.get("layout") != requested_layout():
         return None
     original = Path(info["source"])
     if video.name == original.name:

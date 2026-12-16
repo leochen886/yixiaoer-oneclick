@@ -1,0 +1,105 @@
+package cn.yaojin.camera;
+
+import android.content.*;
+import org.json.*;
+import java.net.*;
+import java.io.*;
+import java.security.*;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import javax.net.ssl.*;
+import java.nio.charset.StandardCharsets;
+
+final class Link {
+    static final class Rejected extends IOException {
+        final int code;
+        Rejected(int code, String text) { super(text); this.code = code; }
+    }
+    final String host, pin, token;
+    final SSLSocketFactory factory;
+
+    static SharedPreferences prefs(Context c) { return c.getSharedPreferences("camera", Context.MODE_PRIVATE); }
+    static boolean paired(Context c) { return prefs(c).contains("token"); }
+    static Link saved(Context c) throws Exception {
+        SharedPreferences p = prefs(c);
+        return new Link(p.getString("host",""), p.getString("pin",""), p.getString("token",""));
+    }
+    static void pair(Context c, String code) throws Exception {
+        String[] v = code.split("\\|", -1);
+        if (v.length != 4 || !v[0].equals("YJ1") || !v[3].matches("[A-Za-z0-9_-]{32}"))
+            throw new IOException("请扫咬金拍的配对码");
+        Link candidate = new Link(v[1], v[2], v[3]);
+        String token = candidate.call("POST", "/pair", null, 0, 0, 0).getString("token");
+        if (!token.matches("[A-Za-z0-9_-]{43}")) throw new IOException("配对未成功");
+        if (!prefs(c).edit().putString("host", v[1]).putString("pin", v[2]).putString("token",token).commit())
+            throw new IOException("无法保存配对，检查手机存储空间");
+    }
+    static String hex(byte[] data) {
+        StringBuilder out = new StringBuilder();
+        for (byte b : data) out.append(Integer.toHexString(256 + (b & 255)).substring(1));
+        return out.toString();
+    }
+    Link(String host, String pin, String token) throws Exception {
+        if (!host.matches("100\\.[0-9]{2,3}\\.[0-9]{1,3}\\.[0-9]{1,3}") ||
+            !pin.matches("[0-9a-f]{64}")) throw new IOException("电脑配对信息无效");
+        String[] ip = host.split("\\.");
+        for (int i=1; i<4; i++) {
+            int n = Integer.parseInt(ip[i]);
+            if (n > 255 || (i == 1 && (n < 64 || n > 127)) || !Integer.toString(n).equals(ip[i]))
+                throw new IOException("请输入有效的 Tailscale 地址");
+        }
+        this.host = host;
+        this.pin = pin;
+        this.token = token;
+        SSLContext ctx = SSLContext.getInstance("TLS");
+        ctx.init(null, new TrustManager[]{new X509TrustManager() {
+            public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
+            public void checkClientTrusted(X509Certificate[] chain, String type) throws CertificateException {
+                throw new CertificateException();
+            }
+            public void checkServerTrusted(X509Certificate[] chain, String type) throws CertificateException {
+                try {
+                    if (chain == null || chain.length != 1) throw new CertificateException();
+                    chain[0].checkValidity();
+                    if (!pin.equals(hex(MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded()))))
+                        throw new CertificateException("电脑身份不符");
+                } catch (GeneralSecurityException e) { throw new CertificateException(e); }
+            }
+        }}, null);
+        factory = ctx.getSocketFactory();
+    }
+    JSONObject call(String method, String path, byte[] body, int size, long total, long offset) throws Exception {
+        HttpsURLConnection conn = (HttpsURLConnection)new URL("https://"+host+":47621/v1"+path).openConnection(Proxy.NO_PROXY);
+        try {
+            conn.setInstanceFollowRedirects(false);
+            conn.setSSLSocketFactory(factory);
+            conn.setHostnameVerifier((h,s) -> h.equals(host));
+            conn.setConnectTimeout(9000);
+            conn.setReadTimeout(45000);
+            conn.setRequestMethod(method);
+            conn.setRequestProperty("Authorization", "Bearer "+token);
+            if (!method.equals("GET")) {
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(size);
+                conn.setRequestProperty("X-Offset", Long.toString(offset));
+                conn.setRequestProperty("X-Total", Long.toString(total));
+                conn.setRequestProperty("Content-Type","application/octet-stream");
+                try (OutputStream out=conn.getOutputStream()) { if (size>0) out.write(body,0,size); }
+            }
+            int status = conn.getResponseCode();
+            InputStream stream = status == 200 ? conn.getInputStream() : conn.getErrorStream();
+            if (stream==null) throw new Rejected(status, "连接电脑失败");
+            StringBuilder text = new StringBuilder();
+            try (BufferedReader in=new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line=in.readLine())!=null) {
+                    if(text.length()+line.length()>131072) throw new IOException("回执过长");
+                    text.append(line);
+                }
+            }
+            JSONObject answer = new JSONObject(text.toString());
+            if(status!=200) throw new Rejected(status, answer.optString("error","请求失败"));
+            return answer;
+        } finally { conn.disconnect(); }
+    }
+}

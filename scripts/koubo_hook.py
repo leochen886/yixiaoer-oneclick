@@ -232,12 +232,14 @@ def prepare_hook(work, words, *, hook_title=None, hook_context=None, hook_eviden
     return title, context, hook_overlay(work, title, context)
 
 
-def hook_overlay(work, title, context):
+def hook_overlay(work, title, context, *, full=False):
     lines = []
     if context:
-        lines.append(draw_line(work, "hook-context.txt", context, 54, "0xEEEEEE", "255-th/2"))
+        lines.append(draw_line(work, "hook-context.txt", context, 54, "0xEEEEEE",
+                               "190-th/2" if full else "255-th/2", 4 if full else 0))
+    top = ("299-th/2" if context else "250-th/2") if full else ("380-th/2" if context else "419-th/2")
     lines.append(draw_line(work, "hook.txt", title, HOOK_SIZE, "0xFFDA20",
-                           "380-th/2" if context else "419-th/2"))
+                           top, 5 if full else 0))
     return ",".join(lines)
 
 
