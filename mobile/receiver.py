@@ -128,6 +128,10 @@ class Inbox:
             UPDATE jobs SET state='checking', message='正在核对上次发布结果',next_check=0
                 WHERE state='publishing';
         """)
+        # A crash between writing the final bytes and updating SQLite must not
+        # leave a complete file waiting forever, even if the phone is now off.
+        for row in self.db.execute("SELECT sha FROM jobs WHERE state='uploading'").fetchall():
+            self.status(row["sha"])
 
     def one(self, sql, params=()):
         with self.lock:
@@ -164,7 +168,20 @@ class Inbox:
             offset = row["total"]
             if row["state"] == "uploading":
                 offset = part.stat().st_size if part.exists() else 0
-            return dict(state=row["state"], offset=offset, message=row["message"],
+                if offset > row["total"]:
+                    part.replace(part.with_name("invalid.part"))
+                    self.change(sha, "uploading", "分片长度异常，等待重新上传")
+                    return self.status(sha)
+                if offset == row["total"]:
+                    self.change(sha, "queued", "电脑已收齐，等待校验")
+                    return self.status(sha)
+            message = row["message"]
+            minutes = int((time.time() - row["updated"]) // 60)
+            if row["state"] == "publishing" and minutes >= 1:
+                message += f"（已用 {minutes} 分钟）"
+                if minutes >= 20:
+                    message += "，请查看麦田进度，勿重复发送"
+            return dict(state=row["state"], offset=offset, message=message,
                         results=json.loads(row["results"]))
 
     def change(self, sha, state, message, *, results=None, layout=None, delay=0):
@@ -180,7 +197,9 @@ class Inbox:
             raise Failure(400, "分片大小或文件编号无效")
         with self.lock:
             row = self.one("SELECT * FROM jobs WHERE sha=?", (sha,))
-            if row and (row["total"] != total or row["state"] != "uploading"):
+            if row and row["total"] != total:
+                raise Failure(409, "原片大小不一致，请核对原片")
+            if row and row["state"] != "uploading":
                 return self.status(sha)
             folder = self.folder(sha)
             part = folder / "upload.part"
@@ -199,6 +218,8 @@ class Inbox:
                 os.fsync(out.fileno())
             if current + len(data) == total:
                 self.change(sha, "queued", "电脑已收齐，等待校验")
+            else:
+                self.change(sha, "uploading", f"正在接收原片  {(current + len(data)) * 100 // total}%")
             return self.status(sha)
 
     def report(self, sha, info, *, interrupted=False):
@@ -237,26 +258,38 @@ class Inbox:
             layout = validate_video(path)
             if path == part:
                 part.replace(source)
-            before = self.adapter.inspect(source, layout)
+            try:
+                before = self.adapter.inspect(source, layout)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                # No dispatch has happened. Retry only this read-only preflight.
+                logging.exception("Preflight %s", sha[:10])
+                self.change(sha, "queued", "原片已保存，暂时无法检查麦田，3 分钟后重试",
+                            layout=layout, delay=180)
+                return True
             if not before["enabledPlatforms"] or any(r["enabled"] and r["state"] not in ("new", "planned")
                                                     for r in before["results"]):
                 self.report(sha, before)
                 return True
             self.change(sha, "publishing", "电脑正在剪辑和发布", layout=layout)
-            self.adapter.publish(source, layout)
-            self.report(sha, self.adapter.inspect(source, layout))
+            code = self.adapter.publish(source, layout)
+            self.report(sha, self.adapter.inspect(source, layout), interrupted=bool(code))
         except Exception:
             logging.exception("Job %s", sha[:10])
             if self.status(sha)["state"] in ("publishing", "checking"):
                 self.change(sha, "checking", "正在核对麦田结果，避免重复发布", delay=180)
             else:
-                self.change(sha, "error", "原片或麦田检查失败，详见电脑日志")
+                self.change(sha, "error", "电脑未能校验原片，请查看接收端日志")
         return True
 
     def work(self):
         while not self.stop.is_set():
-            if not self.step():
+            try:
+                if self.step():
+                    continue
                 self.stop.wait(1)
+            except (OSError, sqlite3.Error):
+                logging.exception("Inbox temporarily unavailable")
+                self.stop.wait(10)
 
 
 class Server(ThreadingHTTPServer):
@@ -335,7 +368,10 @@ class Handler(BaseHTTPRequestHandler):
             raise Failure(400, "缺少分片信息")
         if not 0 < length <= MAX_CHUNK:
             raise Failure(413, "分片过大")
-        buf = self.rfile.read(length)
+        try:
+            buf = self.rfile.read(length)
+        except TimeoutError:
+            raise Failure(408, "网络中断，等待续传")
         if len(buf) != length:
             raise Failure(400, "分片不完整")
         return store.receive(match[1], total, offset, buf)

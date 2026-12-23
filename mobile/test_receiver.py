@@ -116,6 +116,63 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(self.studio.calls), 1)
         self.assertEqual(self.studio.calls[0][0].read_bytes(), self.video)
 
+    def test_last_chunk_survives_crash_before_queue_commit(self):
+        self.put(end=100)
+        # Power loss after fsync but before the final SQLite update.
+        (self.box.folder(self.sha) / "upload.part").write_bytes(self.video)
+        self.reopen()
+        self.assertEqual(self.box.status(self.sha)["state"], "queued")
+        self.assertTrue(self.box.step())
+        self.assertEqual(self.box.status(self.sha)["state"], "done")
+        self.assertFalse(self.box.step())
+        self.assertEqual(len(self.studio.calls), 1)
+
+    def test_corrupt_or_missing_partial_does_not_claim_delivery(self):
+        self.put(end=100)
+        path = self.box.folder(self.sha) / "upload.part"
+        path.unlink()
+        self.assertEqual(self.box.status(self.sha)["offset"], 0)
+        self.put(end=200)
+        path.write_bytes(self.video + b"unexpected")
+        self.assertEqual(self.box.status(self.sha)["offset"], 0)
+        self.assertFalse(self.box.step())
+        self.put()
+        self.box.step()
+        self.assertEqual(len(self.studio.calls), 1)
+
+    def test_snapshot_has_partial_progress_and_changes_on_next_chunk(self):
+        self.put(end=100)
+        first = self.box.one("SELECT updated FROM jobs")[0]
+        self.assertIn("接收", self.box.status(self.sha)["message"])
+        with patch("receiver.time.time", return_value=first+1):
+            self.put(100, 200)
+        self.assertGreater(self.box.one("SELECT updated FROM jobs")[0], first)
+        self.assertEqual(self.box.status(self.sha)["offset"], 200)
+
+    def test_failed_inspect_retries_before_dispatch(self):
+        self.put()
+        with patch.object(self.studio, "inspect", side_effect=OSError("offline")), self.assertLogs():
+            self.box.step()
+        self.assertEqual(self.box.status(self.sha)["state"], "queued")
+        self.assertFalse(self.studio.calls)
+        self.assertFalse(self.box.step())
+        self.box.db.execute("UPDATE jobs SET next_check=0")
+        self.reopen()
+        self.box.step()
+        self.assertEqual(len(self.studio.calls), 1)
+
+    def test_failed_inspect_after_dispatch_only_rechecks(self):
+        self.put()
+        pre = self.studio.inspect(None, FULL)
+        with patch.object(self.studio, "inspect", side_effect=[pre, OSError("offline")]), self.assertLogs():
+            self.box.step()
+        self.assertEqual(self.box.status(self.sha)["state"], "checking")
+        self.assertFalse(self.box.step())
+        self.box.db.execute("UPDATE jobs SET next_check=0")
+        self.box.step()
+        self.assertEqual(self.box.status(self.sha)["state"], "done")
+        self.assertEqual(len(self.studio.calls), 1)
+
     def test_no_targets(self):
         self.studio.enabled = False
         self.put()
@@ -183,8 +240,11 @@ class Tests(unittest.TestCase):
         work.mkdir(parents=True)
         script = studio.root / "scripts" / "koubo-publish.mjs"
         script.parent.mkdir()
-        shutil.copyfile(ROOT / "自媒体工作台" / "scripts" / script.name, script)
-        shutil.copytree(ROOT / "自媒体工作台" / "src", studio.root / "src")
+        code = Path(os.environ.get("YJ_TEST_MAITIAN_SOURCE", ROOT / "自媒体工作台"))
+        if not (code / "scripts" / script.name).is_file():
+            self.skipTest("设置 YJ_TEST_MAITIAN_SOURCE 指向麦田源码可执行此集成测试")
+        shutil.copyfile(code / "scripts" / script.name, script)
+        shutil.copytree(code / "src", studio.root / "src")
         (studio.root / "src" / "hub.mjs").write_text("throw Error('no real dispatch')")
         (work / "对话.json").write_text("{}", encoding="utf-8")
         cfg = self.home / "test.json"
