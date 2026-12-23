@@ -2,26 +2,33 @@ package cn.yaojin.camera;
 
 import android.app.*;
 import android.content.*;
+import android.net.*;
 import android.os.*;
-import org.json.*;
 import java.io.*;
-import java.security.MessageDigest;
 import java.util.*;
+import java.util.concurrent.locks.ReentrantLock;
+import org.json.*;
 
-/** A local outbox. Only an explicit Send creates a queue entry. */
+/** Foreground delivery and the scheduler share the same durable outbox and writer. */
 public final class Transfer extends Service {
-    static final String JOB = "job:";
-    static final String CHANNEL = "delivery";
+    static final String JOB = "job:", CHANNEL = "delivery";
+    static final ReentrantLock writer = new ReentrantLock(true);
     private static final int LIVE = 11;
+    private static volatile boolean foreground;
+    static boolean running() { return foreground; }
     private volatile Thread worker;
     private volatile long refresh;
-    private volatile int latest;
-    private NotificationManager manager;
-    private SharedPreferences prefs;
+    private int latest;
+    private ConnectivityManager connectivity;
+    private final ConnectivityManager.NetworkCallback network = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network n) { wake(); }
+    };
 
     static List<String> jobs(Context c) {
         List<String> ids=new ArrayList<>();
-        for(String key: Link.prefs(c).getAll().keySet()) if(key.startsWith(JOB)) ids.add(key.substring(JOB.length()));
+        for(String key:Link.prefs(c).getAll().keySet())
+            if(key.startsWith(JOB) && key.substring(JOB.length()).matches("[0-9]{1,18}"))
+                ids.add(key.substring(JOB.length()));
         Collections.sort(ids);
         return ids;
     }
@@ -30,154 +37,150 @@ public final class Transfer extends Service {
         catch(JSONException ex) { return new JSONObject(); }
     }
     static File file(Context c, String id) { return new File(c.getFilesDir(), id+".mp4"); }
-
+    static boolean pending(Context c) {
+        if (!Link.paired(c)) return false;
+        for(String id:jobs(c)) if(!read(c,id).optBoolean("finished")) return true;
+        return false;
+    }
     static void resume(Context c) {
-        if (!Link.paired(c)) return;
-        for (String id:jobs(c)) if (!read(c,id).optBoolean("finished")) {
+        if (!pending(c)) return;
+        RetryJob.schedule(c);
+        try {
             c.startForegroundService(new Intent(c,Transfer.class));
-            return;
+        } catch (RuntimeException e) {
+            Link.prefs(c).edit().putString("latest","后台受限，原片已保留，点这里继续传输").apply();
         }
     }
     static boolean submit(Context c, File draft) {
         String id = Long.toString(System.currentTimeMillis());
         File dest = file(c,id);
-        if (dest.exists() || !draft.renameTo(dest)) return false;
-        if (!Link.prefs(c).edit().putString(JOB+id,"{\"message\":\"等待传输\"}").commit()) {
+        if (dest.exists() || Link.prefs(c).contains(JOB+id) || !draft.renameTo(dest)) return false;
+        if (!Link.prefs(c).edit().putString(JOB+id,"{\"message\":\"等待传输\"}")
+                .putString("latest","正在发送，点这里看进度").commit()) {
+            Link.prefs(c).edit().remove(JOB+id).apply();
             dest.renameTo(draft);
             return false;
         }
         resume(c);
         return true;
     }
-    private Notification note(String text, boolean live) {
-        PendingIntent p = PendingIntent.getActivity(this,0,new Intent(this,CameraActivity.class)
+    private static Notification note(Context c,String text, boolean live) {
+        PendingIntent p = PendingIntent.getActivity(c,0,new Intent(c,CameraActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("history",true),
                 PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-        return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
-                .setContentTitle("咬金拍").setContentText(text).setOnlyAlertOnce(true)
-                .setContentIntent(p).setAutoCancel(!live).setOngoing(live).build();
+        return new Notification.Builder(c,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setContentTitle("咬金拍").setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text))
+                .setOnlyAlertOnce(true).setContentIntent(p).setAutoCancel(!live).setOngoing(live).build();
     }
-    private void save(String id,JSONObject job,String message,boolean done) throws JSONException {
-        job.put("message",message).put("finished",done);
-        prefs.edit().putString(JOB+id,job.toString()).putString("latest",message).apply();
-        manager.notify(done?id.hashCode():LIVE,note(message,!done));
+    static void channel(Context c) {
+        c.getSystemService(NotificationManager.class).createNotificationChannel(
+                new NotificationChannel(CHANNEL,"传输与发布",NotificationManager.IMPORTANCE_LOW));
     }
-    public IBinder onBind(Intent intent) {return null;}
-    public void onCreate() {
+    private static void save(Context c,String id,JSONObject job,String message,boolean done,boolean live)
+            throws JSONException {
+        job.put("message",message).put("finished",done).put("updated",System.currentTimeMillis());
+        SharedPreferences.Editor edit=Link.prefs(c).edit().putString(JOB+id,job.toString());
+        List<String> ids=jobs(c);
+        if(!ids.isEmpty() && id.equals(ids.get(ids.size()-1))) edit.putString("latest",message);
+        edit.apply();
+        if(done || live) {
+            try { c.getSystemService(NotificationManager.class).notify(done?id.hashCode():LIVE,note(c,message,!done)); }
+            catch(SecurityException ignored) {} // status remains visible in the app
+        }
+    }
+    static final class Round {
+        boolean more, failed;
+    }
+    // A single bad clip may not block later clips or hide a publication receipt.
+    static Round pass(Context c, boolean live, long end) throws InterruptedException {
+        Round round=new Round();
+        writer.lockInterruptibly();
+        try {
+            List<String> ids=jobs(c);
+            ids.sort(Comparator.comparing(id -> read(c,id).optBoolean("received")));
+            for(String id:ids) {
+                Delivery.check();
+                if(SystemClock.elapsedRealtime()>=end) break;
+                JSONObject job=read(c,id);
+                if(job.optBoolean("finished")) continue;
+                try {
+                    Delivery.advance(file(c,id),job,Link.saved(c),
+                            (message,done)->save(c,id,job,message,done,live));
+                    if(!job.optBoolean("finished") && !job.optBoolean("received")
+                            && job.optLong("offset") < job.optLong("total")) round.more=true;
+                } catch(InterruptedException e) { throw e; }
+                catch(Exception ex) {
+                    round.failed=true;
+                    String why=Link.problem(c,ex);
+                    String state=job.optBoolean("received") ? "电脑已收齐，暂时查不到结果" :
+                            "已传 "+(job.optLong("offset")*100/Math.max(1,job.optLong("total")))+"%，原片已保留";
+                    try {
+                        job.remove("chunk");
+                        save(c,id,job,state+"\n"+why,false,live);
+                    } catch(JSONException ignored) {}
+                }
+            }
+        } finally { writer.unlock(); }
+        return round;
+    }
+    @Override public IBinder onBind(Intent i) { return null; }
+    @Override public void onCreate() {
         super.onCreate();
-        prefs = Link.prefs(this);
-        manager=getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL,"传输与发布",NotificationManager.IMPORTANCE_LOW));
+        channel(this);
+        connectivity=getSystemService(ConnectivityManager.class);
+        try { connectivity.registerDefaultNetworkCallback(network); }
+        catch(RuntimeException ignored) { connectivity=null; }
     }
-    public synchronized int onStartCommand(Intent intent,int flags,int id) {
+    private synchronized void wake() { refresh++; notifyAll(); }
+    @Override public synchronized int onStartCommand(Intent intent,int flags,int id) {
         latest=id;
-        refresh++;
-        startForeground(LIVE,note("正在连接电脑",true));
+        wake();
+        startForeground(LIVE,note(this,"正在连接电脑",true));
+        foreground=true;
         if(worker==null) {
             worker=new Thread(this::runQueue,"yaojin-transfer");
             worker.start();
         }
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
-    public void onTimeout(int id,int type) { stopSelf(); }
-    public void onDestroy() {
-        Thread w=worker;
+    @Override public void onTimeout(int id,int type) { stopSelf(); }
+    @Override public synchronized void onDestroy() {
+        foreground=false;
+        if(connectivity!=null) connectivity.unregisterNetworkCallback(network);
+        if(worker!=null) worker.interrupt();
         worker=null;
-        if(w!=null) w.interrupt();
         super.onDestroy();
     }
     private void runQueue() {
         int delay=2;
-        long stopAt = SystemClock.elapsedRealtime()+ 3*60*60*1000L;
-        while(Thread.currentThread()==worker) {
-            long round=refresh;
-            int active=0;
-            boolean offline=false;
-            List<String> list=jobs(this);
-            // Upload new recordings first. Poll previously delivered clips independently.
-            list.sort(Comparator.comparing(id -> read(this,id).optBoolean("received")));
-            for(String id:list) {
-                if(Thread.currentThread()!=worker) return;
-                JSONObject job=read(this,id);
-                if(job.optBoolean("finished")) continue;
-                active++;
-                try {
-                    deliver(id,job);
-                } catch(InterruptedException e) { return; }
-                catch(Exception ex) {
-                    String message = job.optBoolean("received") ? "原片已送达，稍后查询发布结果" :
-                            "等待连接，检查两端 Tailscale 和电脑接收端";
-                    if(ex instanceof Link.Rejected || ex instanceof javax.net.ssl.SSLException)
-                        message = ex instanceof Link.Rejected ? ex.getMessage() : "电脑身份校验失败，请重新配对";
-                    try { save(id,job,message,false); } catch(JSONException ignored) {}
-                    offline=true;
-                    break;
-                }
-            }
-            synchronized(this) {
-                if(refresh!=round) continue;
-                if(active==0 || SystemClock.elapsedRealtime()>=stopAt) {
-                    worker=null;
-                    stopSelfResult(latest);
-                    return;
-                }
-            }
-            int wait=offline?delay:12;
-            delay=offline?Math.min(90,delay*2):2;
-            try {
-                for(int i=0;i<wait && round==refresh;i++) Thread.sleep(1000);
-            } catch(InterruptedException e) {return;}
-        }
-    }
-    private void deliver(String id,JSONObject job) throws Exception {
-        File file=file(this,id);
-        long length=file.length();
-        if(length==0 || length>8L*1024*1024*1024) {
-            save(id,job,length==0?"未找到本地原片":"文件超过 8 GB",true);
-            return;
-        }
-        PowerManager.WakeLock lock=getSystemService(PowerManager.class)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"yaojin:send");
-        lock.acquire(30*60*1000L);
+        long stopAt=SystemClock.elapsedRealtime()+3*60*60*1000L;
+        long offlineSince=0;
         try {
-            Link link=Link.saved(this);
-            String sha=job.optString("sha");
-            if (sha.isEmpty()) {
-                save(id,job,"正在核对原片",false);
-                MessageDigest digest=MessageDigest.getInstance("SHA-256");
-                try(InputStream in=new FileInputStream(file)) {
-                    byte[] data=new byte[262144];
-                    int n;
-                    while((n=in.read(data))>0) digest.update(data,0,n);
-                }
-                sha=Link.hex(digest.digest());
-                job.put("sha",sha);
-            }
-            String path="/jobs/"+sha;
-            JSONObject response=link.call("GET",path,null,0,0,0);
-            if (job.optBoolean("received") && response.getString("state").equals("new")) {
-                save(id,job,"电脑没有找到原任务，请先核对发布记录",true);
-                return;
-            }
-            if(response.getLong("offset")<length) {
-                byte[] buf=new byte[2*1024*1024];
-                try(RandomAccessFile in=new RandomAccessFile(file,"r")) {
-                    while(response.getLong("offset")<length) {
-                        if(Thread.currentThread()!=worker) throw new InterruptedException();
-                        long offset=response.getLong("offset");
-                        int n=(int)Math.min(length-offset,buf.length);
-                        in.seek(offset);
-                        in.readFully(buf,0,n);
-                        save(id,job,"上传中  "+(offset*100/length)+"%",false);
-                        response=link.call("PUT",path,buf,n,length,offset);
-                        if(response.getLong("offset")<=offset) throw new IOException("重试");
+            while(Thread.currentThread()==worker) {
+                long round=refresh;
+                PowerManager.WakeLock lock=getSystemService(PowerManager.class)
+                        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"yaojin:send");
+                lock.acquire(15*60*1000L);
+                Round result;
+                try { result=pass(this,true,stopAt); }
+                finally { if(lock.isHeld()) lock.release(); }
+                synchronized(this) {
+                    if(refresh!=round) { delay=2; offlineSince=0; continue; }
+                    long now=SystemClock.elapsedRealtime();
+                    if(!result.failed || result.more) offlineSince=0;
+                    else if(offlineSince==0) offlineSince=now;
+                    boolean pending=pending(this);
+                    if(!pending || now>=stopAt || (offlineSince>0 && now-offlineSince>180000)) {
+                        if(!pending) RetryJob.cancel(this);
+                        worker=null;
+                        stopSelfResult(latest);
+                        return;
                     }
+                    if(result.more) continue;
+                    wait((result.failed?delay:15)*1000L);
+                    delay=result.failed?Math.min(60,delay*2):2;
                 }
             }
-            String state=response.getString("state");
-            boolean done=Arrays.asList("done","blocked","error","partial").contains(state);
-            job.put("received",true).put("state",state).put("results",response.optJSONArray("results"));
-            save(id,job,response.optString("message","电脑已收齐"),done);
-        } finally { if(lock.isHeld()) lock.release(); }
+        } catch(InterruptedException ignored) {}
     }
 }

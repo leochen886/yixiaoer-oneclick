@@ -99,6 +99,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         timer=label(preview,"●  00:00",15,WHITE,TC,112,34,0,12);
         timer.setBackground(pill(0xcebf3233,17));
         status=label(root,"",13,DIM,BC,-1,36,0,88);
+        status.setMaxLines(2);
         status.setOnClickListener(v->{if(!lens.recording())history();});
         record=label(root,"",18,WHITE,BC,72,72,0,10);
         record.setOnClickListener(v->capture());
@@ -285,7 +286,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         replay.stopPlayback();
         if(!Transfer.submit(this,draft)){toast("无法加入队列，原片已保留");open();return;}
         reviewing=false;
-        Link.prefs(this).edit().putString("latest","已加入队列，可以继续拍摄").apply();
+        toast("原片已保留，点「发送记录」看实时进度");
         open();
     }
     void pair(){
@@ -295,7 +296,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
                 .setMessage(Link.prefs(this).getString("host","")+"\n\n上传时请保持两端 Tailscale 连接，电脑接收端要运行。")
                 .setPositiveButton("检查连接",(d,i)->new Thread(()->{
                     try {Link.saved(this).call("GET","/ping",null,0,0,0);main.post(()->toast("电脑在线，可以发送"));}
-                    catch(Exception e){main.post(()->toast("连接失败，检查 Tailscale 和配对状态"));}
+                    catch(Exception e){main.post(()->toast(Link.problem(this,e)));}
                 }).start())
                 .setNeutralButton("重新扫码",(d,i)->startScan()).setNegativeButton("返回",null).show();
         } else startScan();
@@ -326,41 +327,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     }
     void history(){
         if(lens.recording()||scanning||isFinishing())return;
-        List<String> ids=Transfer.jobs(this);
-        Collections.reverse(ids);
-        StringBuilder rows=new StringBuilder();
-        for(String id:ids){
-            JSONObject job=Transfer.read(this,id);
-            rows.append(android.text.format.DateFormat.format("MM/dd HH:mm",Long.parseLong(id)))
-                .append("   ").append(job.optString("message")).append('\n');
-            JSONArray platforms=job.optJSONArray("results");
-            if(platforms!=null)for(int i=0;i<platforms.length();i++){
-                JSONObject p=platforms.optJSONObject(i);
-                if(p==null) continue;
-                rows.append("   ").append(p.optString("name")).append(" · ").append(p.optString("label")).append('\n');
-                String url=p.optString("url");
-                if(url.startsWith("https://"))rows.append(url).append('\n');
-            }
-            rows.append('\n');
-        }
-        TextView body=new TextView(this);
-        body.setTextSize(15);
-        body.setPadding(dp(23),dp(14),dp(23),dp(14));
-        body.setTextIsSelectable(true);
-        body.setAutoLinkMask(android.text.util.Linkify.WEB_URLS);
-        body.setText(rows.length()>0?rows.toString():"还没有发送过视频。录完后，点「发送」就可以了。");
-        ScrollView scroll=new ScrollView(this);
-        scroll.addView(body);
-        AlertDialog.Builder d=new AlertDialog.Builder(this).setTitle("发送记录").setView(scroll)
-                .setNegativeButton("返回",null).setPositiveButton("继续传输",(v,i)->Transfer.resume(this));
-        if(!ids.isEmpty())d.setNeutralButton("清理已发布原片",(v,i)->new AlertDialog.Builder(this)
-                .setMessage("仅删除本机已全部发布成功的原片，电脑原片和记录会保留。")
-                .setNegativeButton("保留",null).setPositiveButton("清理",(x,y)->{
-                    int count=0;
-                    for(String id:ids)if("done".equals(Transfer.read(this,id).optString("state"))&&Transfer.file(this,id).delete())count++;
-                    toast("已清理 "+count+" 条原片");
-                }).show());
-        d.show();
+        new History(this);
     }
     @Override public void onBackPressed(){
         if(scanning)cancelPair();

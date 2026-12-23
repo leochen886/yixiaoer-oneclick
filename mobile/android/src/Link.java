@@ -9,8 +9,26 @@ import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import javax.net.ssl.*;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.*;
 
-final class Link {
+final class Link implements Delivery.Remote {
+    static final String TAILSCALE="com.tailscale.ipn";
+    private static final ScheduledExecutorService timers=Executors.newSingleThreadScheduledExecutor();
+
+    static String problem(Context c, Exception error) {
+        if(error instanceof Rejected) return error.getMessage();
+        if(error instanceof SSLHandshakeException || error instanceof SSLPeerUnverifiedException)
+            return "电脑身份校验失败，请核对电脑后重新扫码";
+        try {
+            android.net.ConnectivityManager cm=c.getSystemService(android.net.ConnectivityManager.class);
+            android.net.NetworkCapabilities caps=cm.getNetworkCapabilities(cm.getActiveNetwork());
+            if(caps==null) return "手机没有网络，请打开流量或 Wi-Fi";
+            if(!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))
+                return "未检测到 VPN，请打开 Tailscale 并连接";
+        } catch(RuntimeException ignored) {}
+        if(error instanceof SocketTimeoutException) return "连接超时，请检查两端 Tailscale 和电脑接收端";
+        return "连不上电脑，请检查两端 Tailscale 和电脑接收端";
+    }
     static final class Rejected extends IOException {
         final int code;
         Rejected(int code, String text) { super(text); this.code = code; }
@@ -68,8 +86,10 @@ final class Link {
         }}, null);
         factory = ctx.getSocketFactory();
     }
-    JSONObject call(String method, String path, byte[] body, int size, long total, long offset) throws Exception {
+    public JSONObject call(String method, String path, byte[] body, int size, long total, long offset) throws Exception {
         HttpsURLConnection conn = (HttpsURLConnection)new URL("https://"+host+":47621/v1"+path).openConnection(Proxy.NO_PROXY);
+        // A read timeout alone does not bound a blocked request-body write.
+        ScheduledFuture<?> timeout=timers.schedule(conn::disconnect,60,TimeUnit.SECONDS);
         try {
             conn.setInstanceFollowRedirects(false);
             conn.setSSLSocketFactory(factory);
@@ -100,6 +120,6 @@ final class Link {
             JSONObject answer = new JSONObject(text.toString());
             if(status!=200) throw new Rejected(status, answer.optString("error","请求失败"));
             return answer;
-        } finally { conn.disconnect(); }
+        } finally { timeout.cancel(false); conn.disconnect(); }
     }
 }
