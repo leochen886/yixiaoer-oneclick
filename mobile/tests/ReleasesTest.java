@@ -14,6 +14,15 @@ public class ReleasesTest {
     }
     public static void main(String[] args) throws Exception {
         assert Releases.FEED.equals("https://api.github.com/repos/leochen886/yixiaoer-oneclick/releases?per_page=100");
+        // The 0.2.1 app needs the original asset name to discover the renamed app.
+        JSONArray localName=new JSONArray().put(entry("camera-v0.2.2+4","来哥自媒体.apk"));
+        assert Releases.latest(localName.toString(),3)==null;
+        JSONArray branded=new JSONArray().put(entry("camera-v0.2.2+4","YaojinCamera-0.2.2.apk"))
+            .put(entry("camera-v0.2.1+3","YaojinCamera-0.2.1.apk"));
+        Releases upgrade=Releases.latest(branded.toString(),3);
+        assert upgrade!=null && upgrade.code==4 && upgrade.name.equals("0.2.2");
+        assert upgrade.download.equals("https://github.com/leochen886/yixiaoer-oneclick/releases/download/camera-v0.2.2%2B4/YaojinCamera-0.2.2.apk");
+        assert Releases.latest(branded.toString(),4)==null;
         JSONArray feed=new JSONArray().put(item(2)).put(item(9)).put(item(4)).put(item(18).put("draft",true))
             .put(item(20).put("prerelease",true)).put(item(21).put("draft",JSONObject.NULL))
             .put(entry("camera-v0.2.0+26","Other.apk")).put(item(28).put("assets",new JSONArray()));

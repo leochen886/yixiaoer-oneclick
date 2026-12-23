@@ -28,3 +28,5 @@ class ReleaseTests(unittest.TestCase):
                 release.verify(release.APK, name, code)
             with self.assertRaises(ValueError):
                 release.verify(release.APK, name, code+1)
+            with patch.object(release, "APP_NAME", "其他应用"), self.assertRaisesRegex(ValueError, "应用名称"):
+                release.verify(release.APK, name, code)
