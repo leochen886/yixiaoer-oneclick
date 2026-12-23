@@ -16,6 +16,9 @@ import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote
+
+from brand import APK_NAME
 
 ROOT = Path(__file__).resolve().parents[1]
 HOME = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "YaojinCamera"
@@ -351,7 +354,8 @@ class Installer(BaseHTTPRequestHandler):
         data = self.server.apk.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", "application/vnd.android.package-archive")
-        self.send_header("Content-Disposition", 'attachment; filename="YaojinCamera.apk"')
+        self.send_header("Content-Disposition",
+                         f"""attachment; filename="LaigeMedia.apk"; filename*=UTF-8''{quote(self.server.apk.name)}""")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -361,7 +365,7 @@ class Installer(BaseHTTPRequestHandler):
 def installer(ip):
     server = ThreadingHTTPServer((ip, PORT + 1), Installer)
     server.url_path = "/" + secrets.token_urlsafe(24) + "/YaojinCamera.apk"
-    server.apk = ROOT / "mobile" / "咬金拍.apk"
+    server.apk = ROOT / "mobile" / APK_NAME
     server.until = time.time() + 600
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

@@ -74,7 +74,7 @@ final class Updates {
         String message=intro+(next.notes.isEmpty()?"":"\n\n"+next.notes)+
                 "\n\n从 GitHub 下载后，打开安装包并确认更新。请勿卸载，配对、原片和记录会保留。";
         if(Transfer.pending(a)) message+="\n建议等正在发送的视频传完再安装。";
-        new AlertDialog.Builder(a).setTitle("咬金拍有新版本").setMessage(message)
+        new AlertDialog.Builder(a).setTitle(a.getTitle()+"有新版本").setMessage(message)
                 .setNegativeButton("稍后",null)
                 .setNeutralButton("忽略此版",(d,i)->prefs.edit().putInt("skip",next.code).apply())
                 .setPositiveButton("下载更新",(d,i)->downloadOptions(next)).show();
@@ -91,7 +91,7 @@ final class Updates {
         catch(ActivityNotFoundException ex) {
             new AlertDialog.Builder(a).setTitle("请在浏览器中下载").setMessage(next.download)
                 .setPositiveButton("复制链接",(d,i)->a.getSystemService(ClipboardManager.class)
-                    .setPrimaryClip(ClipData.newPlainText("咬金拍",next.download))).show();
+                    .setPrimaryClip(ClipData.newPlainText(a.getTitle(),next.download))).show();
         }
     }
 }

@@ -9,6 +9,7 @@
 *.jpg
 *.jpeg
 *.png
+!mobile/android/res/drawable-nodpi/laige_portrait.png
 *.webp
 
 # 转写模型与本地视频工程

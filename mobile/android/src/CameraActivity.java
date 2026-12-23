@@ -182,7 +182,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         if(scanning||lens.recording()||busy)return;
         long last=updates.prefs.getLong("backup",0);
         String backup="加密备份"+(last>0?"  ·  "+android.text.format.DateFormat.format("MM/dd HH:mm",last):"");
-        new AlertDialog.Builder(this).setTitle("咬金拍  ·  "+updates.version)
+        new AlertDialog.Builder(this).setTitle(getTitle()+"  ·  "+updates.version)
                 .setItems(new String[]{"检查更新  ·  GitHub",backup,"从备份恢复","电脑连接","同网直传"},(d,i)->{
                     if(i==0)updates.check(true);
                     if(i==1)backups.export(null);
@@ -201,7 +201,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         panel.setPadding(dp(20),dp(10),dp(20),0);
         panel.addView(ip,new LinearLayout.LayoutParams(-1,-2));
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("同网直传")
-            .setMessage("电脑打开「咬金拍同网直传」，手机连接同一路由器的 Wi-Fi。自动发现失败时，在这里填电脑窗口里的地址。出门会自动改用 Tailscale。")
+            .setMessage("在电脑打开「同网直传」窗口，手机连到同一路由器的 Wi-Fi。自动发现失败时，在这里填电脑窗口里的地址。出门会自动改用 Tailscale。")
             .setView(panel).setPositiveButton("保存并检查",null).setNegativeButton("取消",null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             String host=ip.getText().toString().trim();
@@ -284,7 +284,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         FrameLayout.LayoutParams param=(FrameLayout.LayoutParams)action.getLayoutParams();
         param.width=dp(check?145:92);
         action.setLayoutParams(param);
-        help.setText(scanning?"对准电脑上的咬金拍配对码":check?"点击画面播放":"");
+        help.setText(scanning?"对准电脑接收端上的配对码":check?"点击画面播放":"");
         status.setText(scanning?"请保持两端 Tailscale 已连接":check?
                 (paired?"发送后自动发布到麦田已开启的平台":"先配对，原片会保留在手机上"):
                 rec?"再次点击停止录制":"");

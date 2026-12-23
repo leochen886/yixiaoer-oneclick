@@ -8,12 +8,13 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 from build import ANDROID, BASE, CACHE
+from brand import APK_NAME, APP_NAME
 
 ID = "cn.yaojin.camera"
 REPO = "leochen886/yixiaoer-oneclick"
 # Public certificate from the installed 0.1.0 APK. No private signing material here.
 SIGNER = "3c6f54c0c6357527cadabef50134365b79b3e91dbb2ab402d436d3a9c198b127"
-APK = BASE / "咬金拍.apk"
+APK = BASE / APK_NAME
 DIST = BASE.parent / ".check" / "releases"
 
 
@@ -36,11 +37,14 @@ def verify(apk, name, code):
     manifest = subprocess.check_output([sdk / "aapt2.exe", "dump", "badging", apk]).decode("utf-8")
     if not manifest.startswith(f"package: name='{ID}' versionCode='{code}' versionName='{name}' "):
         raise ValueError("安装包和源码版本不一致，请重新构建")
+    if f"application-label:'{APP_NAME}'" not in manifest.splitlines():
+        raise ValueError("安装包应用名称不符，请检查后重新构建")
     return hashlib.sha256(apk.read_bytes()).hexdigest()
 
 
 def prepare():
     name, code = package_identity()
+    # 0.2.x clients construct this URL. A new display name must not break upgrades.
     tag, asset = f"camera-v{name}+{code}", f"YaojinCamera-{name}.apk"
     DIST.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=DIST) as temp:

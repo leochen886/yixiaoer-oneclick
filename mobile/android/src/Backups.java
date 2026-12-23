@@ -24,7 +24,7 @@ final class Backups {
         afterExport=next;
         String stamp=android.text.format.DateFormat.format("yyyyMMdd-HHmm",new Date()).toString();
         pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream")
-            .putExtra(Intent.EXTRA_TITLE,"咬金拍-"+stamp+".yjb"),WRITE);
+            .putExtra(Intent.EXTRA_TITLE,a.getTitle()+"-"+stamp+".yjb"),WRITE);
     }
     void restore() {
         new AlertDialog.Builder(a).setTitle("从备份恢复")

@@ -54,7 +54,7 @@ final class Link implements Delivery.Remote {
     static void pair(Context c, String code) throws Exception {
         String[] v = code.split("\\|", -1);
         if (v.length != 4 || !v[0].equals("YJ1") || !v[3].matches("[A-Za-z0-9_-]{32}"))
-            throw new IOException("请扫咬金拍的配对码");
+            throw new IOException("请扫电脑接收端上的配对码");
         Link candidate = new Link(v[1], v[2], v[3]);
         String token = candidate.call("POST", "/pair", null, 0, 0, 0).getString("token");
         if (!token.matches("[A-Za-z0-9_-]{43}")) throw new IOException("配对未成功");

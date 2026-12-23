@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 from contextlib import closing
+from brand import APP_NAME
 from receiver import CREATE, PORT, TAILSCALE, tailscale_ip
 
 DIRECT = PORT + 2
@@ -120,7 +121,7 @@ def main(setup=False):
     from PIL import ImageTk
 
     root = tk.Tk()
-    root.title("咬金拍  ·  同网直传")
+    root.title(f"{APP_NAME}  ·  同网直传")
     root.resizable(False, False)
     root.configure(bg="#11151b", padx=24, pady=20)
     direct = share = None

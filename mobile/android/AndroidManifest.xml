@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="cn.yaojin.camera" android:versionCode="3" android:versionName="0.2.1">
+    package="cn.yaojin.camera" android:versionCode="4" android:versionName="0.2.2">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-feature android:name="android.hardware.camera.front" android:required="true"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
@@ -13,8 +13,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
-    <application android:label="咬金拍" android:allowBackup="false" android:usesCleartextTraffic="false"
-        android:theme="@android:style/Theme.Material.NoActionBar" android:icon="@drawable/lens">
+    <application android:label="来哥自媒体" android:allowBackup="false" android:usesCleartextTraffic="false"
+        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher">
         <activity android:name=".CameraActivity" android:exported="true"
             android:screenOrientation="portrait" android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>

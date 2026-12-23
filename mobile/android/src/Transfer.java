@@ -69,7 +69,8 @@ public final class Transfer extends Service {
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("history",true),
                 PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(c,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
-                .setContentTitle("咬金拍").setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text))
+                .setContentTitle(c.getApplicationInfo().loadLabel(c.getPackageManager()))
+                .setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text))
                 .setOnlyAlertOnce(true).setContentIntent(p).setAutoCancel(!live).setOngoing(live).build();
     }
     static void channel(Context c) {

@@ -9,6 +9,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from brand import APK_NAME
+
 BASE = Path(__file__).resolve().parent
 ANDROID = BASE / "android"
 USER = Path(os.environ["LOCALAPPDATA"])
@@ -81,7 +83,7 @@ def build(temp):
         "--out", "signed.apk", "aligned.apk")
     run(*signer, "verify", "--verbose", "--print-certs", "signed.apk")
     run(sdk / "zipalign.exe", "-c", "4", "signed.apk")
-    target = BASE / "咬金拍.apk"
+    target = BASE / APK_NAME
     shutil.copyfile(temp / "signed.apk", target)
     print(f"{target}  {target.stat().st_size} bytes")
 

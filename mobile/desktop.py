@@ -12,7 +12,10 @@ from pathlib import Path
 
 import qrcode
 from PIL import ImageTk
+from brand import APK_NAME, APP_NAME
 from receiver import HOME, PORT, Inbox, Maitian, Server, tailscale_ip, installer
+
+WINDOW_TITLE = f"{APP_NAME}  ·  电脑接收端"
 
 
 class Window:
@@ -23,11 +26,11 @@ class Window:
         self.download = None
         self.updates = queue.Queue()
         self.show_code = not self.paired()
-        root.title("咬金拍  ·  电脑接收端")
+        root.title(WINDOW_TITLE)
         root.configure(bg="#11151b", padx=32, pady=24)
         root.resizable(False, False)
         root.protocol("WM_DELETE_WINDOW", self.close)
-        self.label("咬金拍   /   电脑接收端", 17, "#ffffff", True)
+        self.label(WINDOW_TITLE, 17, "#ffffff", True)
         self.state = self.label("正在连接 Tailscale…", 11, "#85e3c3")
         self.qr = self.label("", 11, "#ffffff")
         self.help = self.label("", 10, "#ced6df")
@@ -63,7 +66,7 @@ class Window:
         startup = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup"
         cmd = startup / "YaojinCamera.cmd"
         if cmd.exists():
-            if messagebox.askyesno("登录时启动", "取消登录 Windows 时启动咬金拍？"):
+            if messagebox.askyesno("登录时启动", f"取消登录 Windows 时启动{APP_NAME}？"):
                 cmd.unlink()
             return
         python = Path(sys.executable).with_name("pythonw.exe")
@@ -75,7 +78,7 @@ class Window:
         if not self.server:
             messagebox.showinfo("等待联网", "请先在电脑上登录 Tailscale。")
             return
-        if not Path(__file__).with_name("咬金拍.apk").is_file():
+        if not Path(__file__).with_name(APK_NAME).is_file():
             messagebox.showerror("找不到安装包", "请先运行 mobile/build.py 生成安装包。")
             return
         if self.download:
@@ -85,17 +88,17 @@ class Window:
         try:
             share = installer(ip)
         except OSError:
-            messagebox.showerror("暂时不能扫码下载", "请将 mobile 文件夹里的咬金拍.apk 直接复制到手机。")
+            messagebox.showerror("暂时不能扫码下载", f"请将 mobile 文件夹里的{APK_NAME} 直接复制到手机。")
             return
         dialog = self.download = tk.Toplevel(self.ui)
-        dialog.title("安装咬金拍")
+        dialog.title(f"安装{APP_NAME}")
         dialog.configure(bg="#11151b", padx=28, pady=28)
         url = f"http://{ip}:{PORT + 1}{share.url_path}"
         qr = qrcode.QRCode(box_size=6, border=4)
         qr.add_data(url)
         dialog.photo = ImageTk.PhotoImage(qr.make_image().convert("RGB"))
         tk.Label(dialog, image=dialog.photo, bd=0).pack()
-        tk.Label(dialog, text="用手机浏览器扫码下载，10 分钟有效。\n请先连接 Tailscale。安装后关闭本窗口，再用咬金拍扫码配对。",
+        tk.Label(dialog, text=f"用手机浏览器扫码下载，10 分钟有效。\n请先连接 Tailscale。更新后保留原配对，首次安装请用{APP_NAME}扫码配对。",
                  fg="white", bg="#11151b", font=("Microsoft YaHei UI", 11)).pack(pady=12)
         def close():
             share.shutdown()
@@ -119,7 +122,7 @@ class Window:
         qr.add_data(value)
         self.image = ImageTk.PhotoImage(qr.make_image().convert("RGB"))
         self.qr.config(image=self.image, text="")
-        self.help.config(text="首次使用先点下方「安装手机端」。\n用咬金拍的「连接电脑」扫上方配对码，10 分钟内有效。\n只给自己的手机扫码，配对成功后原设备将失效。")
+        self.help.config(text=f"首次使用先点下方「安装手机端」。\n用{APP_NAME}的「连接电脑」扫上方配对码，10 分钟内有效。\n只给自己的手机扫码，配对成功后原设备将失效。")
 
     def connect(self, ip):
         if self.server and ip == self.server.server_address[0]:
@@ -175,7 +178,9 @@ if __name__ == "__main__":
     kernel.CreateMutexW.restype = ctypes.c_void_p
     mutex = kernel.CreateMutexW(None, False, "Local\\YaojinCameraInbox")
     if ctypes.get_last_error() == 183:
-        hwnd = ctypes.windll.user32.FindWindowW(None, "咬金拍  ·  电脑接收端")
+        # The existing receiver may still be open under its pre-rename title.
+        hwnd = (ctypes.windll.user32.FindWindowW(None, WINDOW_TITLE) or
+                ctypes.windll.user32.FindWindowW(None, "咬金拍  ·  电脑接收端"))
         if hwnd:
             ctypes.windll.user32.ShowWindow(hwnd, 9)
             ctypes.windll.user32.SetForegroundWindow(hwnd)

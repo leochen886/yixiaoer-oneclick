@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B shows x=180..1050 and y=144..1014 on the 1200-square portrait.
+     The adaptive layer adds 18/72 of the viewport on all sides.
+     Remaining margins are 37.5, 73.5, 67.5, 31.5 within 1305 units. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:insetLeft="2.873563%"
+    android:insetTop="5.632184%"
+    android:insetRight="5.172414%"
+    android:insetBottom="2.413793%">
+    <bitmap android:src="@drawable/laige_portrait" android:gravity="fill"
+        android:filter="true" android:antialias="true" />
+</inset>
