@@ -6,6 +6,7 @@ import select
 import socket
 import socketserver
 import subprocess
+import sys
 import threading
 from contextlib import closing
 from receiver import CREATE, PORT, TAILSCALE, tailscale_ip
@@ -111,7 +112,7 @@ class Direct:
             server.server_close()
 
 
-def main():
+def main(setup=False):
     import tkinter as tk
     from tkinter import ttk, messagebox
     from receiver import installer
@@ -157,6 +158,8 @@ def main():
             share = None
         qr.config(image="", text="")
         install.config(state="normal")
+        if not direct:
+            select_ip.config(state="readonly")
 
     def show_install():
         nonlocal share
@@ -165,6 +168,7 @@ def main():
         try:
             address = select_ip.get()
             share = installer(address)
+            select_ip.config(state="disabled")
             code = qrcode.QRCode(box_size=5, border=4)
             code.add_data(f"http://{address}:{PORT+1}{share.url_path}")
             qr.photo = ImageTk.PhotoImage(code.make_image().convert("RGB"))
@@ -199,8 +203,11 @@ def main():
     install.pack(side="left")
     label("首次使用可能需要允许 Windows 访问当前网络。仅在自己信任的网络中允许。", 10)
     root.protocol("WM_DELETE_WINDOW", close)
+    if setup:
+        root.after(150, enable)
+        root.after(300, show_install)
     root.mainloop()
 
 
 if __name__ == "__main__":
-    main()
+    main(setup="--setup" in sys.argv)
