@@ -18,6 +18,8 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     final Lens lens=new Lens();
     final Handler main=new Handler(Looper.getMainLooper());
     File draft;
+    Updates updates;
+    Backups backups;
     TextureView live;
     VideoView replay;
     FrameLayout preview, root;
@@ -57,6 +59,8 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     }
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
+        updates=new Updates(this);
+        backups=new Backups(this);
         draft=new File(getFilesDir(),"draft.mp4");
         reviewing=draft.exists() && draft.length()>0;
         root=new FrameLayout(this);
@@ -86,8 +90,9 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         });
         final int TL=Gravity.TOP|Gravity.LEFT,TR=Gravity.TOP|Gravity.RIGHT;
         final int TC=Gravity.TOP|Gravity.CENTER_HORIZONTAL,BC=Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL;
-        logo=label(root,"咬金拍",20,WHITE,TL,86,52,8,0);
+        logo=label(root,"设置",15,WHITE,TL,86,52,8,0);
         logo.setTypeface(Typeface.DEFAULT_BOLD);
+        logo.setOnClickListener(v->settings());
         title=label(root,"前置  /  9:16",12,DIM,TC,126,52,0,0);
         history=label(root,"发送记录",13,GOLD,TR,86,46,8,3);
         history.setOnClickListener(v->history());
@@ -166,7 +171,24 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         super.onResume();resumed=true;motion.enable();
         open();
         Transfer.resume(this);
+        updates.check(false);
         ticker.run();
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        backups.result(request,result,data);
+    }
+    void settings(){
+        if(scanning||lens.recording()||busy)return;
+        long last=updates.prefs.getLong("backup",0);
+        String backup="加密备份"+(last>0?"  ·  "+android.text.format.DateFormat.format("MM/dd HH:mm",last):"");
+        new AlertDialog.Builder(this).setTitle("咬金拍  ·  "+updates.version)
+                .setItems(new String[]{"检查更新  ·  GitHub",backup,"从备份恢复","电脑连接"},(d,i)->{
+                    if(i==0)updates.check(true);
+                    if(i==1)backups.export(null);
+                    if(i==2)backups.restore();
+                    if(i==3)pair();
+                }).setNegativeButton("返回",null).show();
     }
     @Override protected void onPause(){
         resumed=false;
@@ -190,6 +212,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     private final Runnable ticker=new Runnable(){
         public void run(){
             if(!resumed)return;
+            updates.offer();
             if(lens.recording()){
                 long s=(SystemClock.elapsedRealtime()-started)/1000;
                 timer.setText(String.format(Locale.ROOT,"●   %02d:%02d",s/60,s%60));
@@ -214,6 +237,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         visible(record,!check&&!scanning);
         visible(flip,!rec&&!check&&!scanning);
         visible(history,!rec&&!scanning);
+        visible(logo,!rec&&!scanning);
         GradientDrawable fill=pill(rec?0xffff5959:GOLD,rec?19:36);
         fill.setStroke(dp(5),INK);
         GradientDrawable ring=pill(0x00000000,36);

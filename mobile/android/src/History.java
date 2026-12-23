@@ -15,7 +15,7 @@ final class History {
     private final CameraActivity a;
     private final TextView body;
     private final AlertDialog dialog;
-    private final Button retry, vpn;
+    private final Button retry, vpn, restored;
     private boolean checking;
 
     History(CameraActivity a) {
@@ -31,6 +31,7 @@ final class History {
         });
         button(buttons,"检查连接",this::check);
         vpn=button(panel,"打开 Tailscale",this::tailscale);
+        restored=button(panel,"查看已暂停的备份",this::paused);
         ScrollView scroll=new ScrollView(a);
         panel.addView(scroll,new LinearLayout.LayoutParams(-1,-2,1));
         body=new TextView(a);
@@ -80,12 +81,13 @@ final class History {
             if(!dialog.isShowing() || a.isDestroyed()) return;
             List<String> ids=Transfer.jobs(a);
             Collections.reverse(ids);
-            boolean pending=false, complete=false;
+            boolean pending=false, complete=false, paused=false;
             StringBuilder rows=new StringBuilder();
             for(String id:ids) {
                 JSONObject job=Transfer.read(a,id);
                 boolean finished=job.optBoolean("finished");
                 pending|=!finished;
+                paused|=job.optBoolean("paused");
                 complete|="done".equals(job.optString("state")) && Transfer.file(a,id).exists();
                 rows.append(DateFormat.format("MM/dd HH:mm",Long.parseLong(id)))
                     .append("  ·  ").append(job.optString("message","等待传输")).append('\n');
@@ -112,10 +114,35 @@ final class History {
             if(!rows.toString().contentEquals(body.getText())) body.setText(rows.toString());
             retry.setEnabled(pending && Link.paired(a));
             a.visible(vpn,Link.paired(a));
+            a.visible(restored,paused);
             a.visible(dialog.getButton(AlertDialog.BUTTON_NEUTRAL),complete);
             a.main.postDelayed(this,1000);
         }
     };
+    private void paused() {
+        List<String> ids=new ArrayList<>(), text=new ArrayList<>();
+        for(String id:Transfer.jobs(a)) if(Transfer.read(a,id).optBoolean("paused")) {
+            ids.add(id);
+            text.add(DateFormat.format("yyyy/MM/dd HH:mm:ss",Long.parseLong(id)).toString());
+        }
+        if(!Link.paired(a)) { a.toast("请先在设置里连接电脑"); return; }
+        new AlertDialog.Builder(a).setTitle("选择一条恢复的记录")
+            .setItems(text.toArray(new String[0]),(d,i)->{
+                String id=ids.get(i);
+                JSONObject job=Transfer.read(a,id);
+                new AlertDialog.Builder(a).setTitle(text.get(i))
+                    .setMessage("请先核对麦田。继续后会查询电脑进度，尚未送达的原片会继续传输并公开发布到已开启的平台。")
+                    .setNegativeButton("保持暂停",null).setPositiveButton("确认继续",(x,y)->{
+                        try {
+                            job.remove("paused");
+                            job.put("finished",false).put("message","等待连接电脑");
+                            if(!Link.prefs(a).edit().putString(Transfer.JOB+id,job.toString()).commit())
+                                throw new JSONException("存储失败");
+                            Transfer.resume(a);
+                        } catch(JSONException e) { a.toast("无法继续，请检查手机存储空间"); }
+                    }).show();
+            }).setNegativeButton("返回",null).show();
+    }
     private void clean() {
         new AlertDialog.Builder(a).setMessage("仅删除本机已全部发布成功的原片，电脑原片和记录会保留。")
                 .setNegativeButton("保留",null).setPositiveButton("清理",(x,y)->{
