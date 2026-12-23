@@ -35,12 +35,21 @@ final class Link implements Delivery.Remote {
     }
     final String host, pin, token;
     final SSLSocketFactory factory;
+    private Lan direct;
+    String route() { return direct==null?"Tailscale":"同网直传"; }
 
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("camera", Context.MODE_PRIVATE); }
     static boolean paired(Context c) { return prefs(c).contains("token"); }
     static Link saved(Context c) throws Exception {
         SharedPreferences p = prefs(c);
-        return new Link(p.getString("host",""), p.getString("pin",""), p.getString("token",""));
+        Link link=new Link(p.getString("host",""), p.getString("pin",""), p.getString("token",""));
+        link.direct=Lan.find(c);
+        return link;
+    }
+    static String check(Context c) throws Exception {
+        Link link=saved(c);
+        link.call("GET","/ping",null,0,0,0);
+        return "电脑在线  ·  "+link.route();
     }
     static void pair(Context c, String code) throws Exception {
         String[] v = code.split("\\|", -1);
@@ -49,7 +58,7 @@ final class Link implements Delivery.Remote {
         Link candidate = new Link(v[1], v[2], v[3]);
         String token = candidate.call("POST", "/pair", null, 0, 0, 0).getString("token");
         if (!token.matches("[A-Za-z0-9_-]{43}")) throw new IOException("配对未成功");
-        if (!prefs(c).edit().putString("host", v[1]).putString("pin", v[2]).putString("token",token).commit())
+        if (!prefs(c).edit().remove("wifi").putString("host", v[1]).putString("pin", v[2]).putString("token",token).commit())
             throw new IOException("无法保存配对，检查手机存储空间");
     }
     static String hex(byte[] data) {
@@ -87,15 +96,29 @@ final class Link implements Delivery.Remote {
         factory = ctx.getSocketFactory();
     }
     public JSONObject call(String method, String path, byte[] body, int size, long total, long offset) throws Exception {
-        HttpsURLConnection conn = (HttpsURLConnection)new URL("https://"+host+":47621/v1"+path).openConnection(Proxy.NO_PROXY);
+        if(direct!=null) {
+            try { return request(method,path,body,size,total,offset); }
+            catch(Rejected rejected) { throw rejected; }
+            catch(IOException | JSONException e) {
+                direct=null;
+                // A lost PUT response is ambiguous. Query the original receiver before continuing.
+                if("PUT".equals(method)) return request("GET",path,null,0,0,0);
+            }
+        }
+        return request(method,path,body,size,total,offset);
+    }
+    private JSONObject request(String method,String path,byte[] body,int size,long total,long offset) throws Exception {
+        HttpsURLConnection conn=direct!=null?direct.connect(path):
+            (HttpsURLConnection)new URL("https://"+host+":47621/v1"+path).openConnection(Proxy.NO_PROXY);
+        String destination=direct!=null?direct.address:host;
         // A read timeout alone does not bound a blocked request-body write.
         ScheduledFuture<?> timeout=timers.schedule(conn::disconnect,60,TimeUnit.SECONDS);
         try {
             conn.setInstanceFollowRedirects(false);
             conn.setSSLSocketFactory(factory);
-            conn.setHostnameVerifier((h,s) -> h.equals(host));
-            conn.setConnectTimeout(9000);
-            conn.setReadTimeout(45000);
+            conn.setHostnameVerifier((h,s) -> h.equals(destination));
+            conn.setConnectTimeout(direct==null?9000:1800);
+            conn.setReadTimeout(direct==null?45000:8000);
             conn.setRequestMethod(method);
             conn.setRequestProperty("Authorization", "Bearer "+token);
             if (!method.equals("GET")) {

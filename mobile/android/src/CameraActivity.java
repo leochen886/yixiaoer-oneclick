@@ -183,12 +183,41 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         long last=updates.prefs.getLong("backup",0);
         String backup="加密备份"+(last>0?"  ·  "+android.text.format.DateFormat.format("MM/dd HH:mm",last):"");
         new AlertDialog.Builder(this).setTitle("咬金拍  ·  "+updates.version)
-                .setItems(new String[]{"检查更新  ·  GitHub",backup,"从备份恢复","电脑连接"},(d,i)->{
+                .setItems(new String[]{"检查更新  ·  GitHub",backup,"从备份恢复","电脑连接","同网直传"},(d,i)->{
                     if(i==0)updates.check(true);
                     if(i==1)backups.export(null);
                     if(i==2)backups.restore();
                     if(i==3)pair();
+                    if(i==4)wifi();
                 }).setNegativeButton("返回",null).show();
+    }
+    void wifi(){
+        EditText ip=new EditText(this);
+        ip.setSingleLine();
+        ip.setHint("留空自动发现电脑");
+        ip.setText(Link.prefs(this).getString("wifi",""));
+        ip.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
+        LinearLayout panel=new LinearLayout(this);
+        panel.setPadding(dp(20),dp(10),dp(20),0);
+        panel.addView(ip,new LinearLayout.LayoutParams(-1,-2));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("同网直传")
+            .setMessage("电脑打开「咬金拍同网直传」，手机连接同一路由器的 Wi-Fi。自动发现失败时，在这里填电脑窗口里的地址。出门会自动改用 Tailscale。")
+            .setView(panel).setPositiveButton("保存并检查",null).setNegativeButton("取消",null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String host=ip.getText().toString().trim();
+            if(!host.isEmpty()&&!Lan.valid(host)){ip.setError("请填电脑显示的局域网地址");return;}
+            Link.prefs(this).edit().putString("wifi",host).apply();
+            dialog.dismiss();
+            if(Link.paired(this))checkComputer();
+            else toast("请先扫码配对电脑");
+        });
+    }
+    void checkComputer(){
+        toast("正在检查电脑连接…");
+        new Thread(()->{
+            try {String text=Link.check(this);main.post(()->toast(text));}
+            catch(Exception e){main.post(()->toast(Link.problem(this,e)));}
+        },"yaojin-check").start();
     }
     @Override protected void onPause(){
         resumed=false;
@@ -317,11 +346,8 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         if(!permitted()){toast("请先允许相机和麦克风权限");return;}
         if(Link.paired(this)){
             new AlertDialog.Builder(this).setTitle("已配对电脑")
-                .setMessage(Link.prefs(this).getString("host","")+"\n\n上传时请保持两端 Tailscale 连接，电脑接收端要运行。")
-                .setPositiveButton("检查连接",(d,i)->new Thread(()->{
-                    try {Link.saved(this).call("GET","/ping",null,0,0,0);main.post(()->toast("电脑在线，可以发送"));}
-                    catch(Exception e){main.post(()->toast(Link.problem(this,e)));}
-                }).start())
+                .setMessage(Link.prefs(this).getString("host","")+"\n\n请保持电脑接收端开启。在家可用同网直传，出门请连接 Tailscale。")
+                .setPositiveButton("检查连接",(d,i)->checkComputer())
                 .setNeutralButton("重新扫码",(d,i)->startScan()).setNegativeButton("返回",null).show();
         } else startScan();
     }

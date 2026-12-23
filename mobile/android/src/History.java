@@ -62,8 +62,7 @@ final class History {
         new Thread(()->{
             String text;
             try {
-                Link.saved(a).call("GET","/ping",null,0,0,0);
-                text="电脑在线，可以发送";
+                text=Link.check(a);
             } catch(Exception e) { text=Link.problem(a,e); }
             String result=text;
             a.main.post(()->{checking=false; if(dialog.isShowing()) a.toast(result);});
@@ -93,8 +92,8 @@ final class History {
                     .append("  ·  ").append(job.optString("message","等待传输")).append('\n');
                 long total=job.optLong("total");
                 if(!finished && !job.optBoolean("received") && total>0)
-                    rows.append(String.format(Locale.ROOT,"电脑已收 %.2f / %.2f MB\n",
-                                job.optLong("offset")/1e6,total/1e6));
+                    rows.append(String.format(Locale.ROOT,"电脑已收 %.2f / %.2f MB  %s\n",
+                                job.optLong("offset")/1e6,total/1e6,job.optString("route")));
                 if(!finished && job.has("updated"))
                     rows.append("上次更新 ").append(DateFormat.format("HH:mm:ss",job.optLong("updated"))).append('\n');
                 JSONArray platforms=job.optJSONArray("results");
@@ -110,7 +109,7 @@ final class History {
                 rows.append('\n');
             }
             if(ids.isEmpty()) rows.append("还没有发送过视频。录完后，点「发送」就可以了。");
-            if(pending) rows.append("断线后会自动重试。请保持 Tailscale 和电脑接收端开启，无需重新录制。");
+            if(pending) rows.append("断线后会自动重试。保持电脑接收端开启，在家可开同网直传，出门请连接 Tailscale。");
             if(!rows.toString().contentEquals(body.getText())) body.setText(rows.toString());
             retry.setEnabled(pending && Link.paired(a));
             a.visible(vpn,Link.paired(a));

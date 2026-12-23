@@ -104,8 +104,11 @@ public final class Transfer extends Service {
                 JSONObject job=read(c,id);
                 if(job.optBoolean("finished")) continue;
                 try {
-                    Delivery.advance(file(c,id),job,Link.saved(c),
-                            (message,done)->save(c,id,job,message,done,live));
+                    Link link=Link.saved(c);
+                    Delivery.advance(file(c,id),job,link,(message,done)->{
+                        if("uploading".equals(job.optString("state"))) job.put("route",link.route());
+                        save(c,id,job,message,done,live);
+                    });
                     if(!job.optBoolean("finished") && !job.optBoolean("received")
                             && job.optLong("offset") < job.optLong("total")) round.more=true;
                 } catch(InterruptedException e) { throw e; }
