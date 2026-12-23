@@ -110,12 +110,38 @@ class Maitian:
                                   cwd=ROOT, env=self.env(layout), creationflags=CREATE).returncode
 
 
+def progress_message(info):
+    """Read milestones only. Never rerun the editor, inspect a video or claim publication."""
+    if not info or not info.get("work") or not info.get("project"):
+        return None
+    project = Path(info["project"])
+    cuts = Path(info["work"]) / "初剪"
+    try:
+        for filename, message in (
+            ("发布记录.json", "正在核对各平台回执"),
+            ("publish.json", "发布素材已就绪，等待麦田和平台确认"),
+            ("原片校验.json", "成片已生成，正在准备平台文案"),
+        ):
+            if (project / filename).is_file():
+                return message
+        if next(cuts.glob("*/剪辑记录.json"), None):
+            return "初剪完成，正在准备成片和封面"
+        if next(cuts.glob("*/render.mp4"), None):
+            return "字幕已生成，正在导出视频"
+        if next(cuts.glob("*/audio.wav"), None):
+            return "已提取声音，正在处理字幕和剪辑"
+    except OSError:
+        pass
+    return None
+
+
 class Inbox:
     def __init__(self, home, adapter):
         self.home, self.adapter = home, adapter
         home.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.stop = threading.Event()
+        self.in_flight = {}
         self.ticket, self.expires = None, 0
         self.db = sqlite3.connect(home / "inbox.sqlite", isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -176,6 +202,8 @@ class Inbox:
                     self.change(sha, "queued", "电脑已收齐，等待校验")
                     return self.status(sha)
             message = row["message"]
+            if row["state"] == "publishing":
+                message = progress_message(self.in_flight.get(sha)) or message
             minutes = int((time.time() - row["updated"]) // 60)
             if row["state"] == "publishing" and minutes >= 1:
                 message += f"（已用 {minutes} 分钟）"
@@ -229,7 +257,7 @@ class Inbox:
             self.change(sha, "blocked", "麦田没有开启发布平台", results=[])
         elif all(r["state"] == "published" for r in results):
             self.change(sha, "done", "已发布到全部开启的平台", results=results)
-        elif any(r["state"] in ("confirming", "verifying", "scheduled", "filled", "awaiting_user",
+        elif any(r["state"] in ("pending", "confirming", "verifying", "scheduled", "filled", "awaiting_user",
                                 "running", "uploading") for r in results):
             self.change(sha, "checking", "等待平台确认，请留意麦田通知", results=results, delay=180)
         else:
@@ -271,7 +299,13 @@ class Inbox:
                 self.report(sha, before)
                 return True
             self.change(sha, "publishing", "电脑正在剪辑和发布", layout=layout)
-            code = self.adapter.publish(source, layout)
+            with self.lock:
+                self.in_flight[sha] = before
+            try:
+                code = self.adapter.publish(source, layout)
+            finally:
+                with self.lock:
+                    self.in_flight.pop(sha, None)
             self.report(sha, self.adapter.inspect(source, layout), interrupted=bool(code))
         except Exception:
             logging.exception("Job %s", sha[:10])

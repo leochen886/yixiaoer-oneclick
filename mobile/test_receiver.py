@@ -210,6 +210,44 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.box.status(self.sha)["state"], "done")
         self.assertEqual(len(self.studio.calls), 1)
 
+    def test_live_progress_does_not_report_a_publication_from_files_alone(self):
+        work = self.home / "work"
+        project = self.home / "project"
+        project.mkdir()
+        edit = work / "初剪" / ".koubo-test"
+        edit.mkdir(parents=True)
+        original = self.studio.inspect
+
+        def inspect(path, layout):
+            return dict(original(path, layout), work=str(work), project=str(project))
+
+        def publish(path, layout):
+            for file, milestone in (
+                (edit / "audio.wav", "字幕"), (edit / "render.mp4", "导出"),
+                (edit / "剪辑记录.json", "封面"), (project / "原片校验.json", "平台文案"),
+                (project / "publish.json", "等待麦田"), (project / "发布记录.json", "核对"),
+            ):
+                file.touch()
+                status = self.box.status(self.sha)
+                self.assertEqual(status["state"], "publishing")
+                self.assertIn(milestone, status["message"])
+            self.studio.calls.append((path, layout))
+            return 0
+
+        self.studio.inspect, self.studio.publish = inspect, publish
+        self.put()
+        self.box.step()
+        self.assertFalse(self.box.in_flight)
+        self.assertEqual(self.box.status(self.sha)["state"], "done")
+        self.assertEqual(len(self.studio.calls), 1)
+
+    def test_pending_platform_is_not_a_terminal_failure(self):
+        self.put()
+        self.box.report(self.sha, {"results": [{"enabled": True, "state": "pending"}]})
+        self.assertEqual(self.box.status(self.sha)["state"], "checking")
+        self.assertFalse(self.box.step())
+        self.assertFalse(self.studio.calls)
+
     def test_full_frame_and_rotation(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
         import koubo
