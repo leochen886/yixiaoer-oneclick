@@ -105,12 +105,21 @@ class Maitian:
                                 timeout=180, creationflags=CREATE, check=True)
         return json.loads(result.stdout)
 
-    def publish(self, path, layout):
+    def publish(self, path, layout) -> str | None:
+        """Return a safe diagnostic on failure. Only inspect() establishes publication."""
         cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                str(ROOT / "scripts/oneclick-maitian.ps1"), str(path)]
-        with (path.parent / "maitian.log").open("ab") as log:
-            return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+        with (path.parent / "maitian.log").open("a+b") as log:
+            start = log.seek(0, os.SEEK_END)
+            code = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                   cwd=ROOT, env=self.env(layout), creationflags=CREATE).returncode
+            if not code:
+                return None
+            # Older attempts share this log. Never forward raw output or request IDs.
+            log.seek(max(start, log.seek(0, os.SEEK_END) - 16384))
+            if re.search(rb"(?im)^[ \t]*API Error: 402 Insufficient Balance\b", log.read()):
+                return "DeepSeek 余额不足"
+            return "电脑发布助手中断"
 
 
 def progress_message(info):
@@ -211,7 +220,7 @@ class Inbox:
             if row["state"] == "publishing" and minutes >= 1:
                 message += f"（已用 {minutes} 分钟）"
                 if minutes >= 20:
-                    message += "，请查看麦田进度，勿重复发送"
+                    message += "，请查看电脑接收端，勿重复发送"
             return dict(state=row["state"], offset=offset, message=message,
                         results=json.loads(row["results"]))
 
@@ -253,18 +262,22 @@ class Inbox:
                 self.change(sha, "uploading", f"正在接收原片  {(current + len(data)) * 100 // total}%")
             return self.status(sha)
 
-    def report(self, sha, info, *, interrupted=False):
+    def report(self, sha, info, *, interrupted=False, failure=None):
         results = [{key: r.get(key, "") for key in ("platform", "name", "state", "label", "url")}
                    for r in info["results"] if r["enabled"]]
         if not results:
             self.change(sha, "blocked", "麦田没有开启发布平台", results=[])
+        elif all(r["state"] == "new" for r in results):
+            reason = failure or "请检查电脑发布助手"
+            self.change(sha, "partial" if interrupted else "blocked",
+                        f"电脑已收片，麦田尚未登记。{reason}，无需重传", results=results)
         elif all(r["state"] == "published" for r in results):
             self.change(sha, "done", "已发布到全部开启的平台", results=results)
         elif any(r["state"] in ("pending", "confirming", "verifying", "scheduled", "filled", "awaiting_user",
                                 "running", "uploading") for r in results):
             self.change(sha, "checking", "等待平台确认，请留意麦田通知", results=results, delay=180)
         else:
-            message = "上次任务中断，请在麦田核对" if interrupted else "未全部发布，请查看麦田"
+            message = "上次任务中断，请在麦田核对" if interrupted or failure else "未全部发布，请查看麦田"
             self.change(sha, "partial", message, results=results)
 
     def step(self):
@@ -305,11 +318,11 @@ class Inbox:
             with self.lock:
                 self.in_flight[sha] = before
             try:
-                code = self.adapter.publish(source, layout)
+                failure = self.adapter.publish(source, layout)
             finally:
                 with self.lock:
                     self.in_flight.pop(sha, None)
-            self.report(sha, self.adapter.inspect(source, layout), interrupted=bool(code))
+            self.report(sha, self.adapter.inspect(source, layout), failure=failure)
         except Exception:
             logging.exception("Job %s", sha[:10])
             if self.status(sha)["state"] in ("publishing", "checking"):

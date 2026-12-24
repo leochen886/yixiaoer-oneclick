@@ -31,7 +31,6 @@ class Studio:
 
     def publish(self, file, layout):
         self.calls.append((file, layout))
-        return 0
 
 
 def sample(path):
@@ -180,6 +179,75 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.box.status(self.sha)["state"], "blocked")
         self.assertFalse(self.studio.calls)
 
+    def run_assistant(self, output, code, states, *, previous=b""):
+        """Run the receiver with a local stand-in for the external publisher."""
+        self.put()
+        log = self.box.folder(self.sha) / "maitian.log"
+        log.write_bytes(previous)
+        studio = self.box.adapter = Maitian()
+        targets = ["bilibili", "xhs", "douyin", "channels"]
+
+        def receipt(states):
+            return {"enabledPlatforms": targets, "results": [
+                {"platform": platform, "enabled": True, "state": state}
+                for platform, state in zip(targets, states, strict=True)
+            ] + [{"platform": "youtube", "enabled": False, "state": "skipped"}]}
+
+        # Keep the actual file redirection, return code and inspect/report sequence.
+        real_run = subprocess.run
+
+        def local_run(cmd, **options):
+            if cmd[0] == "powershell.exe":
+                cmd = [sys.executable, "-c", "import sys; sys.stderr.buffer.write("
+                       + repr(output) + "); sys.exit(" + str(code) + ")"]
+            elif cmd[0] != "ffprobe":
+                raise AssertionError("Unexpected external process")
+            return real_run(cmd, **options)
+
+        with patch.object(studio, "inspect", side_effect=[receipt(["new"]*4), receipt(states)]), \
+                patch("receiver.subprocess.run", side_effect=local_run):
+            self.assertTrue(self.box.step())
+        return self.box.status(self.sha)
+
+    def test_balance_failure_before_registration_explains_empty_dashboard(self):
+        result = self.run_assistant(
+            b"API Error: 402 Insufficient Balance (request_id: private)\r\n", 1, ["new"]*4)
+        self.assertIn("余额不足", result["message"])
+        self.assertIn("未登记", result["message"])
+        self.assertNotIn("private", result["message"])
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["offset"], len(self.video))
+        self.assertEqual((self.box.folder(self.sha) / "raw.mp4").read_bytes(), self.video)
+        self.reopen()
+        self.assertFalse(self.box.step())
+        self.assertEqual(self.put()["state"], "blocked")
+
+    def test_unregistered_task_does_not_reuse_an_old_balance_error(self):
+        result = self.run_assistant(b"other failure\n", 1, ["new"]*4,
+                                    previous=b"API Error: 402 Insufficient Balance\n")
+        self.assertIn("未登记", result["message"])
+        self.assertNotIn("余额", result["message"])
+        self.assertNotIn("查看麦田", result["message"])
+
+    def test_zero_exit_does_not_mean_maitian_received_the_video(self):
+        result = self.run_assistant(b"finished\n", 0, ["new"]*4)
+        self.assertIn("未登记", result["message"])
+        self.assertNotIn("查看麦田", result["message"])
+        self.assertNotEqual(result["state"], "done")
+
+    def test_platform_receipts_take_priority_over_assistant_error(self):
+        result = self.run_assistant(b"API Error: 402 Insufficient Balance\n", 1,
+                                    ["published", "new", "new", "new"])
+        self.assertEqual(result["state"], "partial")
+        self.assertEqual(result["results"][0]["state"], "published")
+        self.assertNotIn("未登记", result["message"])
+
+    def test_assistant_error_does_not_stop_pending_receipt_checks(self):
+        result = self.run_assistant(b"API Error: 402 Insufficient Balance\n", 1,
+                                    ["pending", "new", "new", "new"])
+        self.assertEqual(result["state"], "checking")
+        self.assertNotIn("未登记", result["message"])
+
     def test_invalid_and_corrupt_data_are_never_published(self):
         with self.assertRaises(Failure):
             self.box.receive(self.sha, 1, 0, b"two")
@@ -197,6 +265,7 @@ class Tests(unittest.TestCase):
         self.reopen()
         self.box.step()
         self.assertEqual(self.box.status(self.sha)["state"], "partial")
+        self.assertIn("未登记", self.box.status(self.sha)["message"])
         self.assertFalse(self.studio.calls)
 
     def test_wait_for_confirmation(self):
@@ -232,7 +301,6 @@ class Tests(unittest.TestCase):
                 self.assertEqual(status["state"], "publishing")
                 self.assertIn(milestone, status["message"])
             self.studio.calls.append((path, layout))
-            return 0
 
         self.studio.inspect, self.studio.publish = inspect, publish
         self.put()
