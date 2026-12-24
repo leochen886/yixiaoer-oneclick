@@ -22,37 +22,68 @@ public class VideoImportTest {
         new Random(17).nextBytes(mp4);
         System.arraycopy(new byte[]{0,0,0,24,'f','t','y','p','i','s','o','m'},0,mp4,0,12);
         VideoImport.Progress noop=(bytes,total)->{};
-        VideoImport.Inspector ok=f->{assert Arrays.equals(mp4,Files.readAllBytes(f.toPath()));};
+        VideoImport.Tracks ready=new VideoImport.Tracks("video/avc","audio/mp4a-latm",12000000,12000000);
+        VideoImport.Inspector ok=f->{assert Arrays.equals(mp4,Files.readAllBytes(f.toPath()));return ready;};
+        VideoImport.Converter never=(source,out)->{throw new AssertionError("unexpected conversion");};
         VideoImport.checkSize(Delivery.LIMIT,Long.MAX_VALUE);
         reject("8 GB",()->VideoImport.checkSize(Delivery.LIMIT+1,Long.MAX_VALUE));
         reject("空间",()->VideoImport.checkSize(2000000000L,1000000000L));
-        reject("空",()->VideoImport.prepare(dir,new ByteArrayInputStream(new byte[0]),-1,noop,ok));
-        reject("MP4",()->VideoImport.prepare(dir,new ByteArrayInputStream(new byte[48]),48,noop,ok));
-        reject("不完整",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),mp4.length+1,noop,ok));
-        reject("不完整",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),mp4.length-1,noop,ok));
-        reject("8 GB",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),Delivery.LIMIT+1,noop,ok));
+        reject("空",()->VideoImport.prepare(dir,new ByteArrayInputStream(new byte[0]),-1,noop,ok,never));
+        reject("MP4",()->VideoImport.prepare(dir,new ByteArrayInputStream(new byte[48]),48,noop,ok,never));
+        reject("不完整",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),mp4.length+1,noop,ok,never));
+        reject("不完整",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),mp4.length-1,noop,ok,never));
+        reject("8 GB",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),Delivery.LIMIT+1,noop,ok,never));
         reject("损坏",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,noop,
-                f->{throw new VideoImport.Invalid("损坏");}));
+                f->{throw new VideoImport.Invalid("损坏");},never));
         try {
-            VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,(n,t)->Thread.currentThread().interrupt(),ok);
+            VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,(n,t)->Thread.currentThread().interrupt(),ok,never);
             throw new AssertionError("cancelled import was accepted");
         } catch(InterruptedException expected) { Thread.interrupted(); }
         try {
             VideoImport.prepare(dir,new InputStream(){
                 public int read() throws IOException {throw new IOException("offline");}
-            },-1,noop,ok);
+            },-1,noop,ok,never);
             throw new AssertionError();
         } catch(IOException e) { assert "offline".equals(e.getMessage()); }
         assert dir.list().length==2;
         assert Arrays.equals(old,Files.readAllBytes(recorded.toPath()));
         assert Arrays.equals(old,Files.readAllBytes(picked.toPath()));
-        VideoImport.checkTracks("video/avc","audio/mp4a-latm",1000000);
-        reject("画面",()->VideoImport.checkTracks(null,"audio/mp4a-latm",1000000));
-        reject("H.264",()->VideoImport.checkTracks("video/hevc","audio/mp4a-latm",1000000));
-        reject("声音",()->VideoImport.checkTracks("video/avc",null,1000000));
-        reject("AAC",()->VideoImport.checkTracks("video/avc","audio/opus",1000000));
-        reject("时长",()->VideoImport.checkTracks("video/avc","audio/mp4a-latm",0));
-        reject("24 小时",()->VideoImport.checkTracks("video/avc","audio/mp4a-latm",86400000000L));
+        String aac="audio/mp4a-latm";
+        VideoImport.Tracks phone=new VideoImport.Tracks("video/hevc",aac,12000000,12000000);
+        assert ready.compatible() && !phone.compatible();
+        assert !new VideoImport.Tracks("video/avc","audio/opus",1000000,1000000).compatible();
+        reject("画面",()->new VideoImport.Tracks(null,aac,0,1000000).compatible());
+        reject("声音",()->new VideoImport.Tracks("video/hevc",null,1000000,0).compatible());
+        reject("时长",()->new VideoImport.Tracks("video/avc",aac,0,0).compatible());
+        reject("24 小时",()->new VideoImport.Tracks("video/avc",aac,86400000000L,10).compatible());
+
+        // The original is a private staging file. Reinspect the actual export before replacing it.
+        byte[] encoded=Arrays.copyOf(mp4,500);
+        VideoImport.Inspector inspect=f->f.length()==mp4.length?phone:ready;
+        VideoImport.Converter encode=(source,out)->{
+            assert source.length()==mp4.length && !source.equals(out) && !out.equals(picked);
+            Files.write(out.toPath(),encoded);
+        };
+        File converted=VideoImport.prepare(dir,new ByteArrayInputStream(mp4),mp4.length,noop,inspect,encode);
+        assert Arrays.equals(encoded,Files.readAllBytes(converted.toPath()));
+        assert converted.delete();
+        reject("H.264",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,noop,f->phone,encode));
+        reject("时长",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,noop,
+                f->f.length()==mp4.length?phone:new VideoImport.Tracks("video/avc",aac,8000000,12000000),encode));
+        reject("时长",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,noop,
+                f->f.length()==mp4.length?phone:new VideoImport.Tracks("video/avc",aac,12000000,3000000),encode));
+        reject("MP4",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,noop,inspect,
+                (source,out)->Files.write(out.toPath(),new byte[24])));
+        reject("空间",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,noop,inspect,
+                (source,out)->{Files.write(out.toPath(),encoded); throw new VideoImport.Invalid("空间不足");}));
+        try {
+            VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,noop,inspect,
+                    (source,out)->{Files.write(out.toPath(),encoded); Thread.currentThread().interrupt();});
+            throw new AssertionError("cancelled conversion was accepted");
+        } catch(InterruptedException expected) { Thread.interrupted(); }
+        assert dir.list().length==2;
+        assert Arrays.equals(old,Files.readAllBytes(recorded.toPath()));
+        assert Arrays.equals(old,Files.readAllBytes(picked.toPath()));
 
         // A provider may split the signature between reads and have no declared length.
         long[] progress={0};
@@ -62,7 +93,7 @@ public class VideoImportTest {
         File staged=VideoImport.prepare(dir,pipe,-1,(n,total)->{
             assert total==-1 && n>progress[0] && n<=mp4.length;
             progress[0]=n;
-        },ok);
+        },ok,never);
         assert progress[0]==mp4.length;
         assert Arrays.equals(old,Files.readAllBytes(picked.toPath()));
         VideoImport.accept(staged,picked);
@@ -81,7 +112,7 @@ public class VideoImportTest {
         int puts=pc.puts;
         Delivery.advance(picked,new JSONObject(),pc,(text,done)->{});
         assert pc.puts==puts;
-        File second=VideoImport.prepare(dir,new ByteArrayInputStream(mp4),mp4.length,noop,ok);
+        File second=VideoImport.prepare(dir,new ByteArrayInputStream(mp4),mp4.length,noop,ok,never);
         assert second.delete() && picked.delete() && recorded.exists();
         System.out.println("Local video import, cancellation and delivery OK");
     }

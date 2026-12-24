@@ -308,7 +308,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
                 timer.setText(String.format(Locale.ROOT,"●   %02d:%02d",s/60,s%60));
             } else if(!scanning && fromLocal) {
                 playback.tick();
-            } else if(!scanning && !reviewing && !busy && permitted() && lens.ready()){
+            } else if(!scanning && !reviewing && !busy && !local.showingError() && permitted() && lens.ready()){
                 status.setText(Link.paired(CameraActivity.this)?
                     Transfer.latestMessage(CameraActivity.this):"首次使用请先连接电脑");
                 badge.setText(facing());

@@ -17,6 +17,7 @@ final class LocalVideos {
     final File picked;
     private final CameraActivity a;
     private Read active;
+    private AlertDialog errorDialog;
     private static boolean cleaned;
 
     LocalVideos(CameraActivity a) {
@@ -55,6 +56,7 @@ final class LocalVideos {
         active.start();
     }
     void cancel() {
+        if(errorDialog!=null) errorDialog.dismiss();
         Read read=active;
         if(read==null) return;
         active=null;
@@ -64,6 +66,7 @@ final class LocalVideos {
         a.busy=false;
         if(!a.isFinishing() && !a.isDestroyed()) a.open();
     }
+    boolean showingError() {return errorDialog!=null;}
 
     private final class Read implements Runnable {
         final Uri uri;
@@ -117,13 +120,24 @@ final class LocalVideos {
                         String.format(Locale.ROOT,"已读取  %.1f MB",bytes/1e6));
             });
         }
+        void converting(int percent) {
+            a.main.post(()->{
+                if(active!=this) return;
+                dialog.setTitle("正在转换视频");
+                progress.setIndeterminate(percent<0);
+                if(percent>=0) progress.setProgress(percent);
+                message.setText("正在准备兼容副本"+(percent<0?"…":"  "+percent+"%")+
+                        "\n相册原件不变，预览后再发送。");
+            });
+        }
         @Override public void run() {
             File stage=null;
             String failure=null;
             try(AssetFileDescriptor fd=a.getContentResolver().openAssetFileDescriptor(uri,"r",signal)) {
                 if(fd==null) throw new IOException();
                 try(InputStream input=fd.createInputStream()) {
-                    stage=VideoImport.prepare(a.getFilesDir(),input,fd.getLength(),this::update,LocalVideos::inspect);
+                    stage=VideoImport.prepare(a.getFilesDir(),input,fd.getLength(),this::update,LocalVideos::inspect,
+                            (source,output)->new VideoConverter(signal,output,this::converting).convert(a,source));
                 }
             } catch(VideoImport.Invalid e) { failure=e.getMessage(); }
             catch(InterruptedException | OperationCanceledException e) { failure="已取消读取。"; }
@@ -147,32 +161,36 @@ final class LocalVideos {
                 a.refreshDraft();
                 if(error!=null) {
                     if(!a.resumed) {a.toast(error);return;}
-                    new AlertDialog.Builder(a).setTitle("未导入视频").setMessage(error)
+                    a.status.setText("本次选片未发送");
+                    errorDialog=new AlertDialog.Builder(a).setTitle("未导入视频").setMessage(error)
                             .setNegativeButton("返回",null)
-                            .setPositiveButton("重新选择",(d,i)->choose()).show();
+                            .setPositiveButton("重新选择",(d,i)->choose())
+                            .setOnDismissListener(d->{
+                                errorDialog=null;
+                                if(a.resumed && !a.isFinishing() && !a.isDestroyed()) a.open();
+                            }).show();
                 }
             } finally { if(stage!=null) stage.delete(); }
         }
     }
 
-    static void inspect(File file) throws IOException {
+    static VideoImport.Tracks inspect(File file) throws IOException {
         MediaExtractor extractor=new MediaExtractor();
         String video=null,audio=null;
-        long duration=0;
+        long videoUs=0,audioUs=0;
         try {
             extractor.setDataSource(file.getPath());
             for(int i=0;i<extractor.getTrackCount();i++) {
                 MediaFormat track=extractor.getTrackFormat(i);
                 String mime=track.getString(MediaFormat.KEY_MIME);
                 if(mime==null) continue;
-                if(video==null && mime.startsWith("video/")) video=mime;
-                if(audio==null && mime.startsWith("audio/")) audio=mime;
-                if(track.containsKey(MediaFormat.KEY_DURATION))
-                    duration=Math.max(duration,track.getLong(MediaFormat.KEY_DURATION));
+                long duration=track.containsKey(MediaFormat.KEY_DURATION)?track.getLong(MediaFormat.KEY_DURATION):0;
+                if(video==null && mime.startsWith("video/")) {video=mime;videoUs=duration;}
+                if(audio==null && mime.startsWith("audio/")) {audio=mime;audioUs=duration;}
             }
         } catch(IOException | RuntimeException e) {
             throw new VideoImport.Invalid("无法识别视频，请选择完整的 MP4 文件。");
         } finally { extractor.release(); }
-        VideoImport.checkTracks(video,audio,duration);
+        return new VideoImport.Tracks(video,audio,videoUs,audioUs);
     }
 }
