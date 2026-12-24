@@ -46,16 +46,41 @@ public final class Transfer extends Service {
         return "最近发送  ·  "+text;
     }
 
+    private static String checkedId;
+    private static long nextReceiptCheck;
+    // Reconcile the last unresolved receipt on return, including when the user never opens History.
+    // Returning from the document picker should not repeatedly query the same offline PC.
+    static synchronized void checkLatestReceipt(Context c) {
+        if(!Link.paired(c)) return;
+        List<String> ids=jobs(c);
+        if(ids.isEmpty()) return;
+        String id=ids.get(ids.size()-1);
+        long now=SystemClock.elapsedRealtime();
+        if(id.equals(checkedId) && now<nextReceiptCheck) return;
+        if(!Receipts.eligible(read(c,id))) return;
+        checkedId=id;
+        nextReceiptCheck=now+60000;
+        Context app=c.getApplicationContext();
+        new Thread(()->{
+            try { refreshReceipts(app,Collections.singletonList(id)); }
+            catch(InterruptedException e) { Thread.currentThread().interrupt(); }
+            catch(Exception ignored) {} // Offline: retain the old receipt. History can always retry.
+        },"yaojin-latest-receipt").start();
+    }
     // A PC may finish the same job after the phone has stopped polling. GET only.
     static void refreshReceipts(Context c) throws Exception {
         List<String> ids=jobs(c);
         Collections.reverse(ids);
+        refreshReceipts(c,ids);
+    }
+    private static void refreshReceipts(Context c,List<String> ids) throws Exception {
         Link link=null;
         for(String id:ids) {
             Delivery.check();
             JSONObject job=read(c,id);
             if(!Receipts.eligible(job)) continue;
             if(link==null) link=Link.saved(c);
+            if(!link.pin.equals(job.optString("sourcePin",link.pin))) continue;
             String before=job.toString();
             if(!Receipts.refresh(job,link)) continue;
             writer.lockInterruptibly();

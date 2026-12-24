@@ -230,6 +230,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         super.onResume();resumed=true;motion.enable();
         open();
         Transfer.resume(this);
+        Transfer.checkLatestReceipt(this);
         updates.check(false);
         ticker.run();
     }
