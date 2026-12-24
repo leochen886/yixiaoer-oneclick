@@ -18,7 +18,7 @@ final class History {
     private final Button retry, vpn, restored;
     private boolean checking;
 
-    History(CameraActivity a) {
+    History(CameraActivity a,Runnable returnToRecording) {
         this.a=a;
         LinearLayout panel=new LinearLayout(a);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -42,7 +42,9 @@ final class History {
         body.setAutoLinkMask(Linkify.WEB_URLS);
         scroll.addView(body);
         dialog=new AlertDialog.Builder(a).setTitle("发送记录").setView(panel)
-            .setNegativeButton("返回",null).setNeutralButton("清理已发布原片",(v,i)->clean()).create();
+            .setNegativeButton(returnToRecording!=null?"返回录制草稿":"返回",null)
+            .setNeutralButton("清理已发布原片",(v,i)->clean()).create();
+        if(returnToRecording!=null) dialog.setCanceledOnTouchOutside(false);
         Thread receipts=new Thread(()->{
             try { Transfer.refreshReceipts(a.getApplicationContext()); }
             catch(InterruptedException ignored) { Thread.currentThread().interrupt(); }
@@ -50,7 +52,11 @@ final class History {
                 a.main.post(()->{ if(dialog.isShowing()) a.toast("暂时无法核对发布结果，已保留上次记录"); });
             }
         },"yaojin-receipts");
-        dialog.setOnDismissListener(d->{a.main.removeCallbacks(tick); receipts.interrupt();});
+        dialog.setOnDismissListener(d->{
+            a.main.removeCallbacks(tick);
+            receipts.interrupt();
+            if(returnToRecording!=null && !a.isDestroyed() && !a.isFinishing()) returnToRecording.run();
+        });
         dialog.show();
         tick.run();
         if(Link.paired(a)) receipts.start();

@@ -54,6 +54,13 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         return t;
     }
     void visible(View view,boolean b){view.setVisibility(b?View.VISIBLE:View.GONE);}
+    // Fit short controls in a narrow window without cutting off enlarged system text.
+    void fitText(TextView text,int lines){
+        text.setMaxLines(lines);
+        int max=(int)Math.ceil(text.getTextSize());
+        if(max>dp(10))text.setAutoSizeTextTypeUniformWithConfiguration(dp(10),max,1,
+                android.util.TypedValue.COMPLEX_UNIT_PX);
+    }
     void button(TextView t,int bg,Runnable r){
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setBackground(pill(bg,30));
@@ -115,11 +122,13 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         title=label(root,"前置  /  9:16",12,DIM,TC,126,52,0,0);
         choose=label(root,"本地上传",14,WHITE,TC,-2,42,0,5);
         choose.setPadding(dp(15),0,dp(15),0);
-        android.graphics.drawable.Drawable gallery=getDrawable(android.R.drawable.ic_menu_gallery).mutate();
-        gallery.setTint(GOLD);
-        gallery.setBounds(0,0,dp(21),dp(21));
-        choose.setCompoundDrawables(gallery,null,null,null);
-        choose.setCompoundDrawablePadding(dp(6));
+        if(dp(getResources().getConfiguration().screenWidthDp-196)>=choose.getPaint().measureText("本地上传")+dp(58)){
+            android.graphics.drawable.Drawable gallery=getDrawable(android.R.drawable.ic_menu_gallery).mutate();
+            gallery.setTint(GOLD);
+            gallery.setBounds(0,0,dp(21),dp(21));
+            choose.setCompoundDrawables(gallery,null,null,null);
+            choose.setCompoundDrawablePadding(dp(6));
+        }
         button(choose,0xff252e37,local::choose);
         badge=label(preview,"",12,WHITE,TL,-2,28,12,12);
         badge.setPadding(dp(10),0,dp(10),0);
@@ -135,7 +144,8 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         timer=label(preview,"●  00:00",15,WHITE,TC,112,34,0,12);
         timer.setBackground(pill(0xcebf3233,17));
         status=label(root,"",13,DIM,BC,-1,36,0,88);
-        status.setMaxLines(2);
+        status.setPadding(dp(10),0,dp(10),0);
+        fitText(status,2);
         status.setOnClickListener(v->{if(!lens.recording())history();});
         record=label(root,"",18,WHITE,BC,72,72,0,10);
         record.setOnClickListener(v->capture());
@@ -143,12 +153,15 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         button(flip,0xff212930,()->{ back=!back;open(); });
         action=label(root,"连接电脑",14,GOLD,Gravity.BOTTOM|Gravity.RIGHT,92,46,16,22);
         button(action,0xff212930,()->{
+            if(busy)return;
             if(scanning)cancelPair();
             else if(reviewing && Link.paired(this))submit();
             else pair();
         });
         redo=label(root,"重录",15,WHITE,Gravity.BOTTOM|Gravity.LEFT,102,48,22,22);
+        for(TextView control:new TextView[]{choose,logo,history,action,redo,flip,badge})fitText(control,1);
         button(redo,0xff262d36,()->{
+            if(busy)return;
             if(fromLocal){cancelLocal();return;}
             new AlertDialog.Builder(this)
                 .setMessage("放弃这段还没发送的视频？")
@@ -163,19 +176,27 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
                 if(v>=0 && !lens.recording())angle=((v+45)/90*90)%360;
             }
         };
-        if(!permitted()){
+        if(!permitted() && !reviewing){
             requestPermissions(new String[]{Manifest.permission.CAMERA,Manifest.permission.RECORD_AUDIO},7);
-        } else notifications();
+        } else if(permitted()) notifications();
         onNewIntent(getIntent());
     }
     void fit(){
         int usable=root.getHeight()-root.getPaddingTop()-root.getPaddingBottom()-dp(176);
-        if(usable<=0)return;
-        int w=Math.min(root.getWidth()-root.getPaddingLeft()-root.getPaddingRight(),usable*9/16);
-        int h=w*16/9;
+        int width=root.getWidth()-root.getPaddingLeft()-root.getPaddingRight();
+        if(usable<=0||width<=0)return;
+        choose.setMaxWidth(Math.max(dp(80),width-dp(196)));
+        boolean picked=fromLocal&&!scanning;
+        int w=picked?width:Math.min(width,usable*9/16);
+        int h=picked?usable:w*16/9;
         FrameLayout.LayoutParams box=(FrameLayout.LayoutParams)preview.getLayoutParams();
         box.width=w;box.height=h;box.topMargin=dp(52)+(usable-h)/2;
         preview.setLayoutParams(box);
+        // Leave the whole picture visible, including subtitles at the bottom of a vertical clip.
+        FrameLayout.LayoutParams video=(FrameLayout.LayoutParams)replay.getLayoutParams();
+        video.topMargin=video.bottomMargin=picked?dp(48):0;
+        replay.setLayoutParams(video);
+        preview.setBackgroundColor(picked?INK:Color.BLACK);
         guide.setY(h*.13f-dp(12));
         subtitle.setY(h*.76f-dp(12));
     }
@@ -183,10 +204,8 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         super.onNewIntent(i);
         if(i!=null && i.getBooleanExtra("history",false)){i.removeExtra("history");main.post(this::history);}
     }
-    boolean permitted(){
-        return checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED &&
-                checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;
-    }
+    boolean hasCamera(){return checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED;}
+    boolean permitted(){return hasCamera()&&checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;}
     void notifications(){
         if(Build.VERSION.SDK_INT>=33 && !Link.prefs(this).getBoolean("asked",false)) {
             Link.prefs(this).edit().putBoolean("asked",true).apply();
@@ -195,6 +214,12 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] grants){
         super.onRequestPermissionsResult(code,permissions,grants);
+        if(code==9){
+            if(hasCamera())startScan();
+            else new AlertDialog.Builder(this).setTitle("扫码需要相机权限")
+                .setMessage("连接电脑时需要扫配对码。选视频和预览都不需要相机或麦克风。")
+                .setNegativeButton("返回",null).setPositiveButton("去设置",(d,i)->appSettings()).show();
+        }
         if(code==7){
             denied=!permitted();
             if(!denied)notifications();
@@ -313,6 +338,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     void render(){
         boolean rec=lens.recording(), check=reviewing&&!scanning, paired=Link.paired(this);
         boolean picked=check&&fromLocal;
+        fit();
         visible(choose,!rec&&!scanning);
         choose.setText(picked?"重新选择":"本地上传");
         visible(title,rec||scanning);
@@ -366,7 +392,8 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         render();
         if(busy)return;
         if(reviewing&&!scanning){replay.setVideoPath((fromLocal?local.picked:draft).getPath());return;}
-        if(!permitted()){
+        if(scanning ? !hasCamera() : !permitted()){
+            if(scanning){scanning=false;open();return;}
             status.setText("录制需要相机和麦克风权限，也可点「本地上传」");return;
         }
         if(!live.isAvailable())return;
@@ -383,8 +410,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         if(busy||reviewing||scanning)return;
         if(lens.recording()){finishClip();return;}
         if(!permitted()){
-            if(denied)startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    android.net.Uri.parse("package:"+getPackageName())));
+            if(denied)appSettings();
             else requestPermissions(new String[]{Manifest.permission.CAMERA,Manifest.permission.RECORD_AUDIO},7);
             return;
         }
@@ -408,13 +434,21 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     }
     void submit(){
         if(scanning||!reviewing||busy||(fromLocal&&!playable))return;
+        action.cancelPendingInputEvents();
         replay.stopPlayback();
+        boolean keepRecording=fromLocal&&draft.length()>0;
         if(!Transfer.submit(this,fromLocal?local.picked:draft)){toast("无法加入队列，原片已保留");open();return;}
-        toast(fromLocal&&draft.length()>0?"已加入发送记录，已回到录制草稿":"原片已保留，点「发送记录」看实时进度");
-        refreshDraft();
+        toast(keepRecording?"本地视频已加入队列，录制草稿仍保留":"原片已保留，点「发送记录」看实时进度");
+        if(keepRecording){
+            // Taps can already be queued on the activity while the dialog is opening.
+            // Only expose a different clip to submit() after the user leaves the receipt.
+            busy=true;
+            reviewing=fromLocal=false;
+            action.setEnabled(false);
+            new History(this,()->{busy=false;refreshDraft();});
+        } else refreshDraft();
     }
     void pair(){
-        if(!permitted()){toast("请先允许相机和麦克风权限");return;}
         if(Link.paired(this)){
             new AlertDialog.Builder(this).setTitle("已配对电脑")
                 .setMessage(Link.prefs(this).getString("host","")+"\n\n请保持电脑接收端开启。在家可用同网直传，出门请连接 Tailscale。")
@@ -422,7 +456,14 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
                 .setNeutralButton("重新扫码",(d,i)->startScan()).setNegativeButton("返回",null).show();
         } else startScan();
     }
-    void startScan(){replay.stopPlayback();scanning=true;open();}
+    void appSettings(){
+        startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.parse("package:"+getPackageName())));
+    }
+    void startScan(){
+        if(!hasCamera()){requestPermissions(new String[]{Manifest.permission.CAMERA},9);return;}
+        replay.stopPlayback();scanning=true;open();
+    }
     void cancelPair(){if(!busy){scanning=false;open();}}
     void code(String value){
         if(busy||!scanning||!resumed)return;
@@ -447,12 +488,13 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         },"yaojin-pair").start();
     }
     void history(){
-        if(lens.recording()||scanning||isFinishing())return;
-        new History(this);
+        if(lens.recording()||scanning||busy||isFinishing())return;
+        new History(this,null);
     }
     @Override public void onBackPressed(){
         if(scanning)cancelPair();
         else if(lens.recording())finishClip();
+        else if(busy)local.cancel();
         else if(fromLocal)cancelLocal();
         else super.onBackPressed();
     }

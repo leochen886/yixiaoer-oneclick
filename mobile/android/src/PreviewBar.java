@@ -11,7 +11,7 @@ final class PreviewBar extends LinearLayout {
     private final SeekBar seek;
     private final TextView play,time;
     private boolean dragging,ready;
-    private int duration;
+    private int duration,lastSecond=-1;
 
     PreviewBar(CameraActivity a) {
         super(a);
@@ -22,6 +22,7 @@ final class PreviewBar extends LinearLayout {
         play.setTextColor(CameraActivity.GOLD);
         play.setTextSize(14);
         play.setGravity(Gravity.CENTER);
+        a.fitText(play,1);
         play.setOnClickListener(v->toggle());
         addView(play,new LayoutParams(a.dp(58),-1));
         seek=new SeekBar(a);
@@ -33,7 +34,8 @@ final class PreviewBar extends LinearLayout {
         time=new TextView(a);
         time.setTextColor(CameraActivity.WHITE);
         time.setTextSize(12);
-        time.setSingleLine();
+        time.setMaxWidth(a.dp(154));
+        a.fitText(time,1);
         time.setPadding(a.dp(6),0,a.dp(12),0);
         addView(time,new LayoutParams(-2,-2));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -60,6 +62,7 @@ final class PreviewBar extends LinearLayout {
         seek.setProgress(0);
         play.setEnabled(ready);
         play.setText("播放");
+        lastSecond=-1;
         label(0);
     }
     void toggle() {
@@ -69,12 +72,15 @@ final class PreviewBar extends LinearLayout {
     }
     void tick() {
         if(!ready || dragging) return;
-        play.setText(video.isPlaying()?"暂停":"播放");
+        String action=video.isPlaying()?"暂停":"播放";
+        if(!action.contentEquals(play.getText())) play.setText(action);
         int position=Math.max(video.getCurrentPosition(),0);
-        seek.setProgress(position);
+        if(position!=seek.getProgress()) seek.setProgress(position);
         label(position);
     }
     private void label(int ms) {
+        if(lastSecond==ms/1000) return;
+        lastSecond=ms/1000;
         time.setText(clock(ms)+" / "+clock(duration));
     }
     private static String clock(int ms) {
