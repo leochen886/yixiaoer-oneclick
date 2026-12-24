@@ -36,6 +36,33 @@ public final class Transfer extends Service {
         try { return new JSONObject(Link.prefs(c).getString(JOB+id,"{}")); }
         catch(JSONException ex) { return new JSONObject(); }
     }
+    static String latestMessage(Context c) {
+        String text=Link.prefs(c).getString("latest","电脑已配对  ·  点下方圆键录制");
+        if(!Receipts.legacy(text)) return text;
+        List<String> ids=jobs(c);
+        return ids.isEmpty()?text:Receipts.display(read(c,ids.get(ids.size()-1)),text);
+    }
+
+    // A PC may finish the same job after the phone has stopped polling. GET only.
+    static void refreshReceipts(Context c) throws Exception {
+        List<String> ids=jobs(c);
+        Collections.reverse(ids);
+        Link link=null;
+        for(String id:ids) {
+            Delivery.check();
+            JSONObject job=read(c,id);
+            if(!Receipts.eligible(job)) continue;
+            if(link==null) link=Link.saved(c);
+            String before=job.toString();
+            if(!Receipts.refresh(job,link)) continue;
+            writer.lockInterruptibly();
+            try {
+                if(!link.token.equals(Link.prefs(c).getString("token",""))) return;
+                if(before.equals(read(c,id).toString()))
+                    save(c,id,job,job.getString("message"),true,false);
+            } finally { writer.unlock(); }
+        }
+    }
     static File file(Context c, String id) { return new File(c.getFilesDir(), id+".mp4"); }
     static boolean pending(Context c) {
         if (!Link.paired(c)) return false;

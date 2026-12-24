@@ -66,7 +66,7 @@ final class Delivery {
                 job.remove("chunk");
                 job.put("received", true).put("state", state).put("offset", offset)
                    .put("results", response.optJSONArray("results"));
-                progress.save(response.optString("message","电脑已收齐"), TERMINAL.contains(state));
+                progress.save(Receipts.display(job,response.optString("message","电脑已收齐")), TERMINAL.contains(state));
                 return;
             }
             if (!"new".equals(state) && !"uploading".equals(state)) throw new IOException("电脑回执状态异常");

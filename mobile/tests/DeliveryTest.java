@@ -61,6 +61,16 @@ public class DeliveryTest {
             for(int i=0;i<4 && !"queued".equals(pc.state);i++) Delivery.advance(clip,job,pc,save);
             assert Arrays.equals(sample,pc.bytes.toByteArray());
             assert !job.optBoolean("finished");
+            // Old desktop builds report an empty dashboard as a partial publication.
+            Delivery.Remote unregistered=(method,path,body,size,total,offset)->{
+                assert "GET".equals(method);
+                return new JSONObject().put("state","partial").put("offset",sample.length)
+                    .put("message","未全部发布，请查看麦田").put("results",new JSONArray()
+                        .put(new JSONObject().put("platform","xhs").put("state","new")));
+            };
+            Delivery.advance(clip,job,unregistered,(text,done)->{
+                assert done && text.contains("未登记") && !text.contains("查看麦田") : text;
+            });
             System.out.println("Delivery OK");
         } finally { Files.deleteIfExists(clip.toPath()); }
     }

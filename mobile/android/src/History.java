@@ -43,9 +43,17 @@ final class History {
         scroll.addView(body);
         dialog=new AlertDialog.Builder(a).setTitle("发送记录").setView(panel)
             .setNegativeButton("返回",null).setNeutralButton("清理已发布原片",(v,i)->clean()).create();
-        dialog.setOnDismissListener(d->a.main.removeCallbacks(tick));
+        Thread receipts=new Thread(()->{
+            try { Transfer.refreshReceipts(a.getApplicationContext()); }
+            catch(InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            catch(Exception e) {
+                a.main.post(()->{ if(dialog.isShowing()) a.toast("暂时无法核对发布结果，已保留上次记录"); });
+            }
+        },"yaojin-receipts");
+        dialog.setOnDismissListener(d->{a.main.removeCallbacks(tick); receipts.interrupt();});
         dialog.show();
         tick.run();
+        if(Link.paired(a)) receipts.start();
     }
     private Button button(LinearLayout row,String label,Runnable action) {
         Button b=new Button(a);
@@ -89,7 +97,7 @@ final class History {
                 paused|=job.optBoolean("paused");
                 complete|="done".equals(job.optString("state")) && Transfer.file(a,id).exists();
                 rows.append(DateFormat.format("MM/dd HH:mm",Long.parseLong(id)))
-                    .append("  ·  ").append(job.optString("message","等待传输")).append('\n');
+                    .append("  ·  ").append(Receipts.display(job,job.optString("message","等待传输"))).append('\n');
                 long total=job.optLong("total");
                 if(!finished && !job.optBoolean("received") && total>0)
                     rows.append(String.format(Locale.ROOT,"电脑已收 %.2f / %.2f MB  %s\n",

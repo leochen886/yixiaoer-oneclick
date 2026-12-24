@@ -247,7 +247,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
                 timer.setText(String.format(Locale.ROOT,"●   %02d:%02d",s/60,s%60));
             } else if(!scanning && !reviewing && permitted() && lens.ready()){
                 status.setText(Link.paired(CameraActivity.this)?
-                    Link.prefs(CameraActivity.this).getString("latest","电脑已配对  ·  点下方圆键录制"):"首次使用请先连接电脑");
+                    Transfer.latestMessage(CameraActivity.this):"首次使用请先连接电脑");
                 title.setText((back?"后置":"前置")+((angle%180==0)?"  /  竖屏":"  /  横屏"));
             }
             main.postDelayed(this,500);
