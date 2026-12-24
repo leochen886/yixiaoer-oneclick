@@ -84,7 +84,7 @@ final class Backups {
                 a.main.post(()->{
                     if(a.isDestroyed() || a.isFinishing()) return;
                     progress.dismiss();
-                    if(!save) { a.reviewing=a.draft.length()>0; a.open(); }
+                    if(!save) a.refreshDraft();
                     new AlertDialog.Builder(a).setTitle(save?"备份完成":"恢复完成").setMessage(summary)
                         .setPositiveButton(next==null?"知道了":"继续下载",(d,i)->{if(next!=null) next.run();})
                         .show();
@@ -147,8 +147,10 @@ final class Backups {
                 editor.putString(s,data.getString(s));
             }
         }
-        if(new File(stage,"draft.mp4").exists()) {
-            if(a.draft.exists()) kept++; else move.add(a.draft);
+        for(File preview:new File[]{a.draft,a.local.picked}) {
+            if(new File(stage,preview.getName()).exists()) {
+                if(preview.exists()) kept++; else move.add(preview);
+            }
         }
         for(String id:BackupFile.ids(jobs)) {
             String key=Transfer.JOB+id;

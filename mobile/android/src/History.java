@@ -116,7 +116,7 @@ final class History {
                 }
                 rows.append('\n');
             }
-            if(ids.isEmpty()) rows.append("还没有发送过视频。录完后，点「发送」就可以了。");
+            if(ids.isEmpty()) rows.append("还没有发送过视频。录制或选择本地视频后，在预览页点「发送」。");
             if(pending) rows.append("断线后会自动重试。保持电脑接收端开启，在家可开同网直传，出门请连接 Tailscale。");
             if(!rows.toString().contentEquals(body.getText())) body.setText(rows.toString());
             retry.setEnabled(pending && Link.paired(a));
@@ -151,7 +151,7 @@ final class History {
             }).setNegativeButton("返回",null).show();
     }
     private void clean() {
-        new AlertDialog.Builder(a).setMessage("仅删除本机已全部发布成功的原片，电脑原片和记录会保留。")
+        new AlertDialog.Builder(a).setMessage("只清理应用内已全部发布的视频副本。手机相册、电脑原片和发送记录都会保留。")
                 .setNegativeButton("保留",null).setPositiveButton("清理",(x,y)->{
                     int count=0;
                     for(String id:Transfer.jobs(a)) if("done".equals(Transfer.read(a,id).optString("state"))

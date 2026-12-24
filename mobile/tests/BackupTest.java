@@ -34,12 +34,24 @@ public class BackupTest {
         assert result.getJSONObject("jobs").length()==2;
         assert Arrays.equals(video,Files.readAllBytes(new File(restored,id+".mp4").toPath()));
         assert Files.size(new File(restored,"draft.mp4").toPath())==3;
+        assert !new File(restored,"picked.mp4").exists();
+        // Existing backups have no selected video. New ones preserve both previews, never as jobs.
+        Files.write(new File(dir,"picked.mp4").toPath(),new byte[]{4,5,6,7});
+        Files.write(new File(dir,"video-pick-temp.part").toPath(),new byte[]{1});
+        ByteArrayOutputStream withPick=new ByteArrayOutputStream();
+        BackupFile.write(withPick,PASS,data,dir);
+        File both=Files.createTempDirectory("both").toFile();
+        JSONObject imported=BackupFile.read(new ByteArrayInputStream(withPick.toByteArray()),PASS,both);
+        assert imported.getJSONArray("media").length()==3 && imported.getJSONObject("jobs").length()==2;
+        assert Arrays.equals(Files.readAllBytes(new File(both,"picked.mp4").toPath()),new byte[]{4,5,6,7});
+        assert Arrays.equals(Files.readAllBytes(new File(both,"draft.mp4").toPath()),new byte[]{7,8,9});
+        assert both.list().length==3;
         reject(bytes,"not-correct".toCharArray());
         reject(Arrays.copyOf(bytes,bytes.length-1),PASS);
         reject(Arrays.copyOf(bytes,bytes.length+1),PASS);
         bytes[bytes.length-25]^=1;
         reject(bytes,PASS);
-        for(String bad:new String[]{"../video","/boot",".","draft","1/../bad","99999999999999999999999999"}) {
+        for(String bad:new String[]{"../video","/boot",".","draft","picked","1/../bad","99999999999999999999999999"}) {
             try { BackupFile.ids(new JSONObject().put(bad,new JSONObject())); throw new AssertionError(); }
             catch(IOException expected) {}
         }

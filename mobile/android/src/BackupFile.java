@@ -47,6 +47,7 @@ final class BackupFile {
         JSONObject jobs=data.getJSONObject("jobs");
         List<String> names=ids(jobs);
         names.add(0,"draft");
+        names.add(0,VideoImport.PICKED);
         JSONArray media=new JSONArray();
         for(String name:names) {
             File f=new File(dir,name+".mp4");
@@ -97,6 +98,7 @@ final class BackupFile {
         JSONObject jobs=data.getJSONObject("jobs");
         Set<String> allowed=new HashSet<>(ids(jobs));
         allowed.add("draft");
+        allowed.add(VideoImport.PICKED);
         JSONArray media=data.getJSONArray("media");
         byte[] buf=new byte[BLOCK+TAG];
         for(int i=0;i<media.length();i++) {

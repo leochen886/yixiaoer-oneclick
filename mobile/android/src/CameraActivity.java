@@ -18,16 +18,18 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     final Lens lens=new Lens();
     final Handler main=new Handler(Looper.getMainLooper());
     File draft;
+    LocalVideos local;
+    PreviewBar playback;
     Updates updates;
     Backups backups;
     TextureView live;
     VideoView replay;
     FrameLayout preview, root;
-    TextView title, status, record, action, flip, history, help, timer, logo, guide, subtitle, redo;
+    TextView title, status, record, action, flip, history, help, timer, logo, guide, subtitle, redo, choose, badge;
     OrientationEventListener motion;
     long started;
     int angle;
-    boolean back, scanning, resumed, busy, reviewing, denied;
+    boolean back, scanning, resumed, busy, reviewing, denied, fromLocal, playable;
     int dp(float d){return (int)(d*getResources().getDisplayMetrics().density+.5);}
     void toast(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
     GradientDrawable pill(int color,int radius){
@@ -62,7 +64,8 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         updates=new Updates(this);
         backups=new Backups(this);
         draft=new File(getFilesDir(),"draft.mp4");
-        reviewing=draft.exists() && draft.length()>0;
+        local=new LocalVideos(this);
+        refreshDraft();
         root=new FrameLayout(this);
         root.setBackgroundColor(INK);
         setContentView(root);
@@ -80,11 +83,27 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         live.setSurfaceTextureListener(this);
         replay=new VideoView(this);
         preview.addView(replay,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-        replay.setOnPreparedListener(mp->{mp.setLooping(false);mp.seekTo(1);});
-        replay.setOnCompletionListener(mp->{mp.seekTo(1);help.setText("点击画面播放");});
-        replay.setOnErrorListener((mp,w,e)->{help.setText("原片无法播放，请重新录制");return true;});
+        playback=new PreviewBar(this);
+        replay.setOnPreparedListener(mp->{
+            mp.setLooping(false);
+            mp.seekTo(1);
+            if(fromLocal && !scanning) {
+                playback.reset(mp.getDuration());
+                localReady(mp.getDuration()>0);
+            }
+        });
+        replay.setOnCompletionListener(mp->{
+            mp.seekTo(1);
+            if(fromLocal)playback.reset(mp.getDuration()); else help.setText("点击画面播放");
+        });
+        replay.setOnErrorListener((mp,w,e)->{
+            if(fromLocal) {playback.reset(0);localReady(false);}
+            else help.setText("原片无法播放，请重新录制");
+            return true;
+        });
         preview.setOnClickListener(v->{
             if(!reviewing || scanning)return;
+            if(fromLocal){playback.toggle();return;}
             if(replay.isPlaying()){replay.pause();help.setText("点击画面继续播放");}
             else { replay.start();help.setText("点击画面暂停"); }
         });
@@ -94,6 +113,17 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         logo.setTypeface(Typeface.DEFAULT_BOLD);
         logo.setOnClickListener(v->settings());
         title=label(root,"前置  /  9:16",12,DIM,TC,126,52,0,0);
+        choose=label(root,"本地上传",14,WHITE,TC,-2,42,0,5);
+        choose.setPadding(dp(15),0,dp(15),0);
+        android.graphics.drawable.Drawable gallery=getDrawable(android.R.drawable.ic_menu_gallery).mutate();
+        gallery.setTint(GOLD);
+        gallery.setBounds(0,0,dp(21),dp(21));
+        choose.setCompoundDrawables(gallery,null,null,null);
+        choose.setCompoundDrawablePadding(dp(6));
+        button(choose,0xff252e37,local::choose);
+        badge=label(preview,"",12,WHITE,TL,-2,28,12,12);
+        badge.setPadding(dp(10),0,dp(10),0);
+        badge.setBackground(pill(0x990d1116,14));
         history=label(root,"发送记录",13,GOLD,TR,86,46,8,3);
         history.setOnClickListener(v->history());
         guide=label(preview,"─   标题区   ─",11,0xbbffffff,TC,-1,24,0,0);
@@ -101,6 +131,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         for(TextView t:new TextView[]{guide,subtitle})t.setShadowLayer(4,0,1,Color.BLACK);
         help=label(preview,"",14,WHITE,BC,-1,42,0,0);
         help.setShadowLayer(6,0,1,Color.BLACK);
+        preview.addView(playback,new FrameLayout.LayoutParams(-1,dp(48),BC));
         timer=label(preview,"●  00:00",15,WHITE,TC,112,34,0,12);
         timer.setBackground(pill(0xcebf3233,17));
         status=label(root,"",13,DIM,BC,-1,36,0,88);
@@ -117,13 +148,16 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
             else pair();
         });
         redo=label(root,"重录",15,WHITE,Gravity.BOTTOM|Gravity.LEFT,102,48,22,22);
-        button(redo,0xff262d36,()->new AlertDialog.Builder(this)
+        button(redo,0xff262d36,()->{
+            if(fromLocal){cancelLocal();return;}
+            new AlertDialog.Builder(this)
                 .setMessage("放弃这段还没发送的视频？")
                 .setNegativeButton("保留",null).setPositiveButton("重录",(d,i)->{
                     replay.stopPlayback();
                     if(draft.exists() && !draft.delete()){toast("请检查手机存储空间");return;}
-                    reviewing=false;open();
-                }).show());
+                    refreshDraft();
+                }).show();
+        });
         motion=new OrientationEventListener(this) {
             public void onOrientationChanged(int v) {
                 if(v>=0 && !lens.recording())angle=((v+45)/90*90)%360;
@@ -176,7 +210,8 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        backups.result(request,result,data);
+        if(request==LocalVideos.CHOOSE)local.result(result,data);
+        else backups.result(request,result,data);
     }
     void settings(){
         if(scanning||lens.recording()||busy)return;
@@ -229,6 +264,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         super.onPause();
     }
     @Override protected void onDestroy(){
+        local.cancel();
         lens.reader.shutdownNow();super.onDestroy();
     }
     public void onSurfaceTextureAvailable(SurfaceTexture t,int w,int h){if(!lens.ready())open();}
@@ -245,17 +281,47 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
             if(lens.recording()){
                 long s=(SystemClock.elapsedRealtime()-started)/1000;
                 timer.setText(String.format(Locale.ROOT,"●   %02d:%02d",s/60,s%60));
-            } else if(!scanning && !reviewing && permitted() && lens.ready()){
+            } else if(!scanning && fromLocal) {
+                playback.tick();
+            } else if(!scanning && !reviewing && !busy && permitted() && lens.ready()){
                 status.setText(Link.paired(CameraActivity.this)?
                     Transfer.latestMessage(CameraActivity.this):"首次使用请先连接电脑");
-                title.setText((back?"后置":"前置")+((angle%180==0)?"  /  竖屏":"  /  横屏"));
+                badge.setText(facing());
             }
             main.postDelayed(this,500);
         }
     };
 
+    String facing(){return (back?"后置":"前置")+((angle%180==0)?"  /  竖屏":"  /  横屏");}
+    void refreshDraft(){
+        fromLocal=local.picked.length()>0;
+        reviewing=fromLocal||draft.length()>0;
+        open();
+    }
+    void cancelLocal(){
+        if(!fromLocal||busy)return;
+        replay.stopPlayback();
+        if(local.picked.exists()&&!local.picked.delete())toast("无法清理预览副本，请检查手机存储空间");
+        refreshDraft();
+    }
+    void localReady(boolean ready){
+        playable=ready;
+        action.setEnabled(ready);
+        action.setAlpha(ready?1f:.45f);
+        if(!ready)status.setText("手机无法播放这条视频，请重新选择");
+    }
     void render(){
         boolean rec=lens.recording(), check=reviewing&&!scanning, paired=Link.paired(this);
+        boolean picked=check&&fromLocal;
+        visible(choose,!rec&&!scanning);
+        choose.setText(picked?"重新选择":"本地上传");
+        visible(title,rec||scanning);
+        visible(badge,!rec&&!scanning);
+        badge.setText(picked?String.format(Locale.ROOT,"本地预览  ·  %.1f MB",local.picked.length()/1e6):
+                check?"原片预览":facing());
+        visible(playback,picked);
+        playback.reset(0);
+        visible(help,!picked);
         visible(live,!check);
         visible(replay,check);
         visible(guide,!check&&!scanning&&!rec);
@@ -263,6 +329,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         visible(timer,rec);
         visible(action,!rec);
         visible(redo,check);
+        redo.setText(picked?"取消":"重录");
         visible(record,!check&&!scanning);
         visible(flip,!rec&&!check&&!scanning);
         visible(history,!rec&&!scanning);
@@ -277,7 +344,10 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         bg.setLayerInset(0,gap,gap,gap,gap);
         record.setBackground(bg);
         record.setContentDescription(rec?"停止录制":"开始录制");
-        title.setText(scanning?"扫码配对":check?"原片预览":rec?"录制中":back?"后置":"前置");
+        title.setText(scanning?"扫码配对":"录制中");
+        playable=false;
+        action.setEnabled(!picked);
+        action.setAlpha(picked?.45f:1f);
         action.setText(scanning?"取消":check?(paired?"发送":"连接电脑"):paired?"电脑连接":"连接电脑");
         action.setBackground(pill(check?GOLD:0xff212930,26));
         action.setTextColor(check?INK:GOLD);
@@ -294,11 +364,12 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         if(!resumed||lens.recording())return;
         lens.close();
         render();
+        if(busy)return;
+        if(reviewing&&!scanning){replay.setVideoPath((fromLocal?local.picked:draft).getPath());return;}
         if(!permitted()){
-            status.setText("需要相机和麦克风权限，点录制键授权");return;
+            status.setText("录制需要相机和麦克风权限，也可点「本地上传」");return;
         }
-        if(reviewing&&!scanning){replay.setVideoPath(draft.getPath());return;}
-        if(!live.isAvailable()||busy)return;
+        if(!live.isAvailable())return;
         try{
             lens.open(live,scanning||back,scanning?this::code:null,()->{
                 if(lens.recording())finishClip();else lens.close();
@@ -309,6 +380,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         }
     }
     void capture(){
+        if(busy||reviewing||scanning)return;
         if(lens.recording()){finishClip();return;}
         if(!permitted()){
             if(denied)startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -335,12 +407,11 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         open();
     }
     void submit(){
-        if(scanning||!reviewing||busy)return;
+        if(scanning||!reviewing||busy||(fromLocal&&!playable))return;
         replay.stopPlayback();
-        if(!Transfer.submit(this,draft)){toast("无法加入队列，原片已保留");open();return;}
-        reviewing=false;
-        toast("原片已保留，点「发送记录」看实时进度");
-        open();
+        if(!Transfer.submit(this,fromLocal?local.picked:draft)){toast("无法加入队列，原片已保留");open();return;}
+        toast(fromLocal&&draft.length()>0?"已加入发送记录，已回到录制草稿":"原片已保留，点「发送记录」看实时进度");
+        refreshDraft();
     }
     void pair(){
         if(!permitted()){toast("请先允许相机和麦克风权限");return;}
@@ -382,6 +453,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     @Override public void onBackPressed(){
         if(scanning)cancelPair();
         else if(lens.recording())finishClip();
+        else if(fromLocal)cancelLocal();
         else super.onBackPressed();
     }
 }
