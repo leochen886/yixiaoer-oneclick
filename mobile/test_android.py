@@ -7,7 +7,7 @@ import tempfile
 import unittest
 import urllib.request
 
-from build import BASE, CACHE
+from build import BASE, CACHE, PLATFORM, libraries
 
 JSON_JAR = "android-json-0.0.20131108.vaadin1.jar"
 JSON_URL = "https://repo.maven.apache.org/maven2/com/vaadin/external/google/android-json/0.0.20131108.vaadin1/"
@@ -16,8 +16,7 @@ JSON_URL = "https://repo.maven.apache.org/maven2/com/vaadin/external/google/andr
 class AndroidProtocolTests(unittest.TestCase):
     def test_protocols(self):
         java = CACHE / "jdk/jdk-17.0.21.1+2/bin"
-        platform = CACHE / "platform/android-35/android.jar"
-        if not (java / "javac.exe").is_file() or not platform.is_file():
+        if not (java / "javac.exe").is_file() or not PLATFORM.is_file():
             self.skipTest("运行 mobile/build.py 准备 Android 工具后可测试 Java 协议")
         folder = BASE.parent / ".check"
         folder.mkdir(exist_ok=True)
@@ -30,7 +29,7 @@ class AndroidProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             tests = sorted((BASE / "tests").glob("*Test.java"))
             sources = sorted((BASE / "android/src").glob("*.java"))
-            cp = os.pathsep.join(map(str, [tmp, jar, platform, CACHE / "zxing.jar"]))
+            cp = os.pathsep.join(map(str, [tmp, jar, PLATFORM, *libraries(Path(tmp))]))
             subprocess.run([java / "javac.exe", "-J-Duser.language=en", "-encoding", "UTF-8",
                             "-cp", cp, "-d", tmp, *sources, *tests],
                            check=True)
