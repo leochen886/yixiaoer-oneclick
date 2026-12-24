@@ -106,6 +106,8 @@ final class Backups {
         JSONObject data=new JSONObject(), jobs=new JSONObject();
         for(String id:Transfer.jobs(a)) jobs.put(id,Transfer.read(a,id));
         data.put("jobs",jobs);
+        String sourceHash=a.local.original();
+        if(!sourceHash.isEmpty()) data.put(VideoImport.PICKED_SOURCE,sourceHash);
         if(Link.paired(a)) for(String s:new String[]{"host","pin","token"}) data.put(s,p.getString(s,""));
         try(OutputStream out=a.getContentResolver().openOutputStream(uri,"wt")) {
             if(out==null) throw new IOException();
@@ -177,6 +179,11 @@ final class Backups {
             for(File dest:move) {
                 if(dest.exists() || !new File(stage,dest.getName()).renameTo(dest)) throw new IOException();
                 added.add(dest);
+            }
+            if(added.contains(a.local.picked)) {
+                keys.add(VideoImport.PICKED_SOURCE);
+                editor.putString(VideoImport.PICKED_SOURCE,VideoImport.sourceTag(
+                        a.local.picked,data.optString(VideoImport.PICKED_SOURCE)));
             }
             if(!editor.commit()) {
                 SharedPreferences.Editor rollback=p.edit();

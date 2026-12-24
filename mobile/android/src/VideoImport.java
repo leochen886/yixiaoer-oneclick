@@ -3,21 +3,40 @@ package cn.yaojin.camera;
 import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import org.json.JSONObject;
 
 /** A picked document is never the recording. Only a fully checked, private copy can replace a pick. */
 final class VideoImport {
     static final String PICKED="picked";
+    static final String PICKED_SOURCE="pickedSource";
     private static final long RESERVE=16L*1024*1024;
     static final class Invalid extends IOException {
         Invalid(String message){super(message);}
     }
     interface Progress { void update(long bytes,long total); }
     interface Inspector { Tracks inspect(File video) throws IOException; }
-    interface Converter { void convert(File source,File output) throws IOException,InterruptedException; }
+    interface Converter { void convert(File source,File output,boolean convertVideo) throws IOException,InterruptedException; }
 
     static void checkSize(long size,long space) throws Invalid {
         if(size>Delivery.LIMIT) throw new Invalid("视频超过 8 GB，请剪短后再选。");
         if(size>space-RESERVE) throw new Invalid("手机空间不足，请腾出至少一份视频大小的空间再试。");
+    }
+
+    // A new encode can produce different bytes even for the exact same original.
+    // Keep this local identity separate from the checksum the receiver verifies.
+    static String sourceTag(File copy,String original) {
+        if(!original.matches("[0-9a-f]{64}") || !copy.isFile()) return "";
+        return original+":"+copy.length()+":"+copy.lastModified();
+    }
+    static String readSource(File copy,String tag) {
+        if(tag.length()<65) return "";
+        String original=tag.substring(0,64);
+        return tag.equals(sourceTag(copy,original))?original:"";
+    }
+    static boolean sameUpload(JSONObject job,String original,String pin) {
+        return !original.isEmpty() && !pin.isEmpty() && original.equals(job.optString("sourceSha"))
+                && pin.equals(job.optString("sourcePin")) && (!job.optBoolean("finished")
+                || job.optBoolean("received") || job.optBoolean("paused"));
     }
 
     static final class Tracks {
@@ -94,7 +113,7 @@ final class VideoImport {
                 File output=File.createTempFile("video-pick-",".part",dir);
                 try {
                     checkExport(output);
-                    converter.convert(stage,output);
+                    converter.convert(stage,output,!"video/avc".equals(source.video));
                     Delivery.check();
                     checkExport(output);
                     checkContainer(output);

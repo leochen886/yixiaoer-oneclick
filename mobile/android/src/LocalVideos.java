@@ -9,6 +9,9 @@ import android.os.*;
 import android.view.WindowManager;
 import android.widget.*;
 import java.io.*;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
 
 /** Single-document access. The gallery original never becomes a writable path or an upload job. */
@@ -67,6 +70,18 @@ final class LocalVideos {
         if(!a.isFinishing() && !a.isDestroyed()) a.open();
     }
     boolean showingError() {return errorDialog!=null;}
+    String original() {
+        return VideoImport.readSource(picked,Link.prefs(a).getString(VideoImport.PICKED_SOURCE,""));
+    }
+    boolean alreadySent() {
+        String hash=original();
+        if(hash.isEmpty()) return false;
+        String pin=Link.prefs(a).getString("pin","");
+        for(String id:Transfer.jobs(a)) {
+            if(VideoImport.sameUpload(Transfer.read(a,id),hash,pin)) return true;
+        }
+        return false;
+    }
 
     private final class Read implements Runnable {
         final Uri uri;
@@ -76,6 +91,7 @@ final class LocalVideos {
         final TextView message=new TextView(a);
         final AlertDialog dialog;
         long lastUpdate;
+        String sourceHash="";
 
         Read(Uri uri) {
             this.uri=uri;
@@ -126,7 +142,8 @@ final class LocalVideos {
                 dialog.setTitle("正在转换视频");
                 progress.setIndeterminate(percent<0);
                 if(percent>=0) progress.setProgress(percent);
-                message.setText("正在准备兼容副本"+(percent<0?"…":"  "+percent+"%")+
+                message.setText((percent==-2?"正在尝试另一种转换方式…":
+                        "正在准备兼容副本"+(percent<0?"…":"  "+percent+"%"))+
                         "\n相册原件不变，预览后再发送。");
             });
         }
@@ -136,12 +153,16 @@ final class LocalVideos {
             try(AssetFileDescriptor fd=a.getContentResolver().openAssetFileDescriptor(uri,"r",signal)) {
                 if(fd==null) throw new IOException();
                 try(InputStream input=fd.createInputStream()) {
-                    stage=VideoImport.prepare(a.getFilesDir(),input,fd.getLength(),this::update,LocalVideos::inspect,
-                            (source,output)->new VideoConverter(signal,output,this::converting).convert(a,source));
+                    MessageDigest hash=MessageDigest.getInstance("SHA-256");
+                    stage=VideoImport.prepare(a.getFilesDir(),new DigestInputStream(input,hash),fd.getLength(),
+                            this::update,LocalVideos::inspect,(source,output,video)->{
+                                sourceHash=Link.hex(hash.digest());
+                                new VideoConverter(a,signal,output,this::converting).convert(source,video);
+                            });
                 }
             } catch(VideoImport.Invalid e) { failure=e.getMessage(); }
             catch(InterruptedException | OperationCanceledException e) { failure="已取消读取。"; }
-            catch(IOException | RuntimeException e) {
+            catch(IOException | RuntimeException | NoSuchAlgorithmException e) {
                 failure="无法完整读取这个视频。请确认视频已保存在手机上，并检查可用空间。";
             }
             File copy=stage;
@@ -155,19 +176,24 @@ final class LocalVideos {
                 dismiss();
                 a.busy=false;
                 if(error==null) {
-                    try { VideoImport.accept(stage,picked); }
+                    try {
+                        VideoImport.accept(stage,picked);
+                        Link.prefs(a).edit().putString(VideoImport.PICKED_SOURCE,
+                                VideoImport.sourceTag(picked,sourceHash)).apply();
+                    }
                     catch(IOException e) { error="保存预览失败，请检查手机存储空间。"; }
                 }
                 a.refreshDraft();
                 if(error!=null) {
                     if(!a.resumed) {a.toast(error);return;}
+                    CharSequence previous=a.status.getText();
                     a.status.setText("本次选片未发送");
                     errorDialog=new AlertDialog.Builder(a).setTitle("未导入视频").setMessage(error)
                             .setNegativeButton("返回",null)
                             .setPositiveButton("重新选择",(d,i)->choose())
                             .setOnDismissListener(d->{
                                 errorDialog=null;
-                                if(a.resumed && !a.isFinishing() && !a.isDestroyed()) a.open();
+                                if("本次选片未发送".contentEquals(a.status.getText())) a.status.setText(previous);
                             }).show();
                 }
             } finally { if(stage!=null) stage.delete(); }

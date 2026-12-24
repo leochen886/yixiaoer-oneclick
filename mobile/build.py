@@ -130,7 +130,7 @@ def build(temp):
         "-bootclasspath", f"{sdk / 'core-lambda-stubs.jar'};{PLATFORM}", "-cp", os.pathsep.join(map(str, jars)),
         "-d", classes, *sorted((temp / "gen").rglob("*.java")), *sorted((ANDROID / "src").glob("*.java")))
     run(java / "jar.exe", "cf", "app.jar", "-C", classes, ".")
-    run(java / "java.exe", "-cp", D8, "com.android.tools.r8.D8",
+    run(java / "java.exe", "-Xmx1536m", "-XX:ActiveProcessorCount=4", "-cp", D8, "com.android.tools.r8.D8",
         "--release", "--min-api", "26", "--lib", PLATFORM, "--output", temp, "app.jar", *jars)
     with zipfile.ZipFile(temp / "app.apk", "a") as archive:
         for dex in sorted(temp.glob("classes*.dex")):

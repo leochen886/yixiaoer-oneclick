@@ -327,6 +327,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         if(!fromLocal||busy)return;
         replay.stopPlayback();
         if(local.picked.exists()&&!local.picked.delete())toast("无法清理预览副本，请检查手机存储空间");
+        else Link.prefs(this).edit().remove(VideoImport.PICKED_SOURCE).apply();
         refreshDraft();
     }
     void localReady(boolean ready){
@@ -338,6 +339,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     void render(){
         boolean rec=lens.recording(), check=reviewing&&!scanning, paired=Link.paired(this);
         boolean picked=check&&fromLocal;
+        boolean previous=picked && paired && !busy && local.alreadySent();
         fit();
         visible(choose,!rec&&!scanning);
         choose.setText(picked?"重新选择":"本地上传");
@@ -374,14 +376,14 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         playable=false;
         action.setEnabled(!picked);
         action.setAlpha(picked?.45f:1f);
-        action.setText(scanning?"取消":check?(paired?"发送":"连接电脑"):paired?"电脑连接":"连接电脑");
+        action.setText(scanning?"取消":previous?"查看记录":check?(paired?"发送":"连接电脑"):paired?"电脑连接":"连接电脑");
         action.setBackground(pill(check?GOLD:0xff212930,26));
         action.setTextColor(check?INK:GOLD);
         FrameLayout.LayoutParams param=(FrameLayout.LayoutParams)action.getLayoutParams();
         param.width=dp(check?145:92);
         action.setLayoutParams(param);
         help.setText(scanning?"对准电脑接收端上的配对码":check?"点击画面播放":"");
-        status.setText(scanning?"请保持两端 Tailscale 已连接":check?
+        status.setText(scanning?"请保持两端 Tailscale 已连接":previous?"这条视频已有发送记录，不用重复发送":check?
                 (paired?"发送后自动发布到麦田已开启的平台":"先配对，原片会保留在手机上"):
                 rec?"再次点击停止录制":"");
         preview.setKeepScreenOn(rec||scanning);
@@ -434,10 +436,13 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     }
     void submit(){
         if(scanning||!reviewing||busy||(fromLocal&&!playable))return;
+        if(fromLocal && local.alreadySent()){history();return;}
         action.cancelPendingInputEvents();
         replay.stopPlayback();
         boolean keepRecording=fromLocal&&draft.length()>0;
-        if(!Transfer.submit(this,fromLocal?local.picked:draft)){toast("无法加入队列，原片已保留");open();return;}
+        if(!Transfer.submit(this,fromLocal?local.picked:draft,fromLocal?local.original():"")){
+            toast("无法加入队列，原片已保留");open();return;
+        }
         toast(keepRecording?"本地视频已加入队列，录制草稿仍保留":"原片已保留，点「发送记录」看实时进度");
         if(keepRecording){
             // Taps can already be queued on the activity while the dialog is opening.

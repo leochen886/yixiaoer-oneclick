@@ -24,7 +24,7 @@ public class VideoImportTest {
         VideoImport.Progress noop=(bytes,total)->{};
         VideoImport.Tracks ready=new VideoImport.Tracks("video/avc","audio/mp4a-latm",12000000,12000000);
         VideoImport.Inspector ok=f->{assert Arrays.equals(mp4,Files.readAllBytes(f.toPath()));return ready;};
-        VideoImport.Converter never=(source,out)->{throw new AssertionError("unexpected conversion");};
+        VideoImport.Converter never=(source,out,video)->{throw new AssertionError("unexpected conversion");};
         VideoImport.checkSize(Delivery.LIMIT,Long.MAX_VALUE);
         reject("8 GB",()->VideoImport.checkSize(Delivery.LIMIT+1,Long.MAX_VALUE));
         reject("空间",()->VideoImport.checkSize(2000000000L,1000000000L));
@@ -60,25 +60,30 @@ public class VideoImportTest {
         // The original is a private staging file. Reinspect the actual export before replacing it.
         byte[] encoded=Arrays.copyOf(mp4,500);
         VideoImport.Inspector inspect=f->f.length()==mp4.length?phone:ready;
-        VideoImport.Converter encode=(source,out)->{
+        VideoImport.Converter encode=(source,out,video)->{
+            assert video;
             assert source.length()==mp4.length && !source.equals(out) && !out.equals(picked);
             Files.write(out.toPath(),encoded);
         };
         File converted=VideoImport.prepare(dir,new ByteArrayInputStream(mp4),mp4.length,noop,inspect,encode);
         assert Arrays.equals(encoded,Files.readAllBytes(converted.toPath()));
         assert converted.delete();
+        File audioOnly=VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,noop,
+                f->f.length()==mp4.length?new VideoImport.Tracks("video/avc","audio/mpeg",12000000,12000000):ready,
+                (source,out,video)->{assert !video; Files.write(out.toPath(),encoded);});
+        assert audioOnly.delete();
         reject("H.264",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,noop,f->phone,encode));
         reject("时长",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,noop,
                 f->f.length()==mp4.length?phone:new VideoImport.Tracks("video/avc",aac,8000000,12000000),encode));
         reject("时长",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,noop,
                 f->f.length()==mp4.length?phone:new VideoImport.Tracks("video/avc",aac,12000000,3000000),encode));
         reject("MP4",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,noop,inspect,
-                (source,out)->Files.write(out.toPath(),new byte[24])));
+                (source,out,video)->Files.write(out.toPath(),new byte[24])));
         reject("空间",()->VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,noop,inspect,
-                (source,out)->{Files.write(out.toPath(),encoded); throw new VideoImport.Invalid("空间不足");}));
+                (source,out,video)->{Files.write(out.toPath(),encoded); throw new VideoImport.Invalid("空间不足");}));
         try {
             VideoImport.prepare(dir,new ByteArrayInputStream(mp4),-1,noop,inspect,
-                    (source,out)->{Files.write(out.toPath(),encoded); Thread.currentThread().interrupt();});
+                    (source,out,video)->{Files.write(out.toPath(),encoded); Thread.currentThread().interrupt();});
             throw new AssertionError("cancelled conversion was accepted");
         } catch(InterruptedException expected) { Thread.interrupted(); }
         assert dir.list().length==2;
@@ -100,6 +105,26 @@ public class VideoImportTest {
         assert !staged.exists() && dir.list().length==2;
         assert Arrays.equals(old,Files.readAllBytes(recorded.toPath()));
         assert Arrays.equals(mp4,Files.readAllBytes(picked.toPath()));
+
+        // Two exports of one gallery file can have different bytes. Match the input and the PC.
+        String original=Delivery.digest(picked), pcPin=Delivery.digest(recorded);
+        String tag=VideoImport.sourceTag(picked,original);
+        assert original.equals(VideoImport.readSource(picked,tag));
+        assert VideoImport.readSource(recorded,tag).isEmpty();
+        assert VideoImport.readSource(picked,"").isEmpty();
+        assert VideoImport.sourceTag(picked,"malformed").isEmpty();
+        JSONObject sent=new JSONObject().put("sourceSha",original).put("sourcePin",pcPin);
+        assert VideoImport.sameUpload(sent,original,pcPin);
+        assert !VideoImport.sameUpload(sent,pcPin,pcPin);
+        assert !VideoImport.sameUpload(sent,original,original);
+        assert !VideoImport.sameUpload(new JSONObject(),"","");
+        sent.put("finished",true);
+        assert !VideoImport.sameUpload(sent,original,pcPin);
+        sent.put("paused",true);
+        assert VideoImport.sameUpload(sent,original,pcPin);
+        sent.remove("paused");
+        sent.put("received",true).put("sha",pcPin);
+        assert VideoImport.sameUpload(sent,original,pcPin);
 
         // Simulate the explicit Send action and resume using the ordinary outbox protocol.
         DeliveryTest.FakePC pc=new DeliveryTest.FakePC();

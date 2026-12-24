@@ -6,8 +6,12 @@ import android.os.*;
 import android.util.Log;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.util.Clock;
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.transformer.*;
 import java.io.*;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.function.IntConsumer;
 
@@ -18,33 +22,59 @@ final class VideoConverter implements Transformer.Listener {
     private final IntConsumer progress;
     private final ProgressHolder position=new ProgressHolder();
     private final Handler handler;
+    private final Runnable tick=this::poll;
+    private final Context context;
+    private MediaItem media;
     private Transformer transformer;
     private VideoImport.Invalid failure;
-    private boolean complete;
+    private boolean complete,retried,convertVideo;
 
-    VideoConverter(CancellationSignal signal,File output,IntConsumer progress) {
+    VideoConverter(Context context,CancellationSignal signal,File output,IntConsumer progress) {
+        this.context=context.getApplicationContext();
         this.signal=signal;
         this.output=output;
         this.progress=progress;
         Looper.prepare();
         handler=new Handler(Looper.myLooper());
     }
-    void convert(Context context,File source) throws IOException,InterruptedException {
-        try {
-            signal.throwIfCanceled();
-            progress.accept(-1);
-            transformer=new Transformer.Builder(context.getApplicationContext())
-                    .setLooper(handler.getLooper()).setUsePlatformDiagnostics(false)
-                    .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
-                    .setMaxDelayBetweenMuxerSamplesMs(30000).addListener(this).build();
-            MediaItem media=new MediaItem.Builder().setUri(Uri.fromFile(source))
-                    .setMimeType(MimeTypes.VIDEO_MP4).build();
+    private Transformer create(String failedDecoder) {
+        DefaultDecoderFactory.Builder decoders=new DefaultDecoderFactory.Builder(context)
+                .setEnableDecoderFallback(true);
+        if(failedDecoder!=null) decoders.setMediaCodecSelector((mime,secure,tunneling)->{
+            ArrayList<MediaCodecInfo> choices=new ArrayList<>(
+                    MediaCodecSelector.DEFAULT.getDecoderInfos(mime,secure,tunneling));
+            choices.removeIf(codec->failedDecoder.equals(codec.name));
+            return choices;
+        });
+        return new Transformer.Builder(context)
+                .setAssetLoaderFactory(new ExoPlayerAssetLoader.Factory(context,decoders.build(),Clock.DEFAULT))
+                .setLooper(handler.getLooper()).setUsePlatformDiagnostics(false)
+                .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setMaxDelayBetweenMuxerSamplesMs(30000).addListener(this).build();
+    }
+    private void start(String failedDecoder) {
+        signal.throwIfCanceled();
+        progress.accept(failedDecoder==null?-1:-2);
+        transformer=create(failedDecoder);
+        if(convertVideo) {
+            // An export callback includes internal effects. Always rebuild from the input on retry.
             EditedMediaItem item=new EditedMediaItem.Builder(media).build();
             Composition movie=new Composition.Builder(EditedMediaItemSequence.withAudioAndVideoFrom(
                     Collections.singletonList(item)))
                     .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL).build();
             transformer.start(movie,output.getAbsolutePath());
-            handler.post(this::poll);
+        } else {
+            // Requesting tone mapping would needlessly re-encode the H.264 picture.
+            transformer.start(media,output.getAbsolutePath());
+        }
+        handler.post(tick);
+    }
+    void convert(File source,boolean convertVideo) throws IOException,InterruptedException {
+        try {
+            this.convertVideo=convertVideo;
+            media=new MediaItem.Builder().setUri(Uri.fromFile(source))
+                    .setMimeType(MimeTypes.VIDEO_MP4).build();
+            start(null);
             Looper.loop();
             if(!complete) {
                 signal.throwIfCanceled();
@@ -54,7 +84,7 @@ final class VideoConverter implements Transformer.Listener {
             }
         } catch(OperationCanceledException e) { throw new InterruptedException(); }
         catch(RuntimeException e) {
-            Log.w("LocalVideo","Cannot start video export",e);
+            Log.w("LocalVideo","Export interrupted by "+e.getClass().getSimpleName());
             throw unsupported();
         } finally {
             if(transformer!=null && !complete) {
@@ -72,7 +102,7 @@ final class VideoConverter implements Transformer.Listener {
             VideoImport.checkExport(output);
             if(transformer.getProgress(position)==Transformer.PROGRESS_STATE_AVAILABLE)
                 progress.accept(Math.min(99,position.progress));
-            handler.postDelayed(this::poll,250);
+            handler.postDelayed(tick,250);
         } catch(VideoImport.Invalid e) {
             failure=e;
             handler.getLooper().quit();
@@ -86,9 +116,19 @@ final class VideoConverter implements Transformer.Listener {
         handler.getLooper().quit();
     }
     @Override public void onError(Composition movie,ExportResult result,ExportException error) {
-        Log.w("LocalVideo","Video export failed "+error.errorCode,error);
+        Log.w("LocalVideo","Export failed "+error.errorCode);
         try {
             VideoImport.checkExport(output);
+            // Some devices advertise Main 10 support and then fail on the first decoded frame.
+            // Initialization fallback cannot cover this. Retry once without that codec.
+            ExportException.CodecInfo codec=error.codecInfo;
+            if(!retried && error.errorCode==ExportException.ERROR_CODE_DECODING_FAILED &&
+                    codec!=null && codec.isVideo && codec.isDecoder && codec.name!=null) {
+                retried=true;
+                handler.removeCallbacks(tick);
+                handler.post(()->start(codec.name));
+                return;
+            }
             failure=error.errorCode==ExportException.ERROR_CODE_MUXING_TIMEOUT?
                     new VideoImport.Invalid("转换长时间没有进展，已停止。请稍后再试。"):unsupported();
         } catch(VideoImport.Invalid e) { failure=e; }

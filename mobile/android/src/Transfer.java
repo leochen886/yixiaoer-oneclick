@@ -37,10 +37,13 @@ public final class Transfer extends Service {
         catch(JSONException ex) { return new JSONObject(); }
     }
     static String latestMessage(Context c) {
-        String text=Link.prefs(c).getString("latest","电脑已配对  ·  点下方圆键录制");
-        if(!Receipts.legacy(text)) return text;
-        List<String> ids=jobs(c);
-        return ids.isEmpty()?text:Receipts.display(read(c,ids.get(ids.size()-1)),text);
+        String text=Link.prefs(c).getString("latest",null);
+        if(text==null) return "电脑已配对  ·  点下方圆键录制";
+        if(Receipts.legacy(text)) {
+            List<String> ids=jobs(c);
+            if(!ids.isEmpty()) text=Receipts.display(read(c,ids.get(ids.size()-1)),text);
+        }
+        return "最近发送  ·  "+text;
     }
 
     // A PC may finish the same job after the phone has stopped polling. GET only.
@@ -78,11 +81,17 @@ public final class Transfer extends Service {
             Link.prefs(c).edit().putString("latest","后台受限，原片已保留，点这里继续传输").apply();
         }
     }
-    static boolean submit(Context c, File draft) {
+    static boolean submit(Context c, File draft, String sourceHash) {
+        JSONObject job=new JSONObject();
+        try {
+            job.put("message","等待传输");
+            if(!sourceHash.isEmpty())
+                job.put("sourceSha",sourceHash).put("sourcePin",Link.prefs(c).getString("pin",""));
+        } catch(JSONException e) {return false;}
         String id = Long.toString(System.currentTimeMillis());
         File dest = file(c,id);
         if (dest.exists() || Link.prefs(c).contains(JOB+id) || !draft.renameTo(dest)) return false;
-        if (!Link.prefs(c).edit().putString(JOB+id,"{\"message\":\"等待传输\"}")
+        if (!Link.prefs(c).edit().putString(JOB+id,job.toString())
                 .putString("latest","正在发送，点这里看进度").commit()) {
             Link.prefs(c).edit().remove(JOB+id).apply();
             dest.renameTo(draft);
