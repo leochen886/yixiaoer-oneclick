@@ -13,9 +13,9 @@ final class PreviewBar extends LinearLayout {
     private boolean dragging,ready;
     private int duration,lastSecond=-1;
 
-    PreviewBar(CameraActivity a) {
+    PreviewBar(CameraActivity a,VideoView video) {
         super(a);
-        video=a.replay;
+        this.video=video;
         setGravity(Gravity.CENTER_VERTICAL);
         setBackgroundColor(0xcb0d1116);
         play=new TextView(a);

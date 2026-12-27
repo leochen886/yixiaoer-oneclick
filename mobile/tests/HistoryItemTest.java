@@ -17,7 +17,11 @@ public final class HistoryItemTest {
         assert h.group==HistoryItem.ACTIVE && h.percent==41 && h.canResume;
         assert !h.canClean && h.summary.contains("2.50") && h.summary.contains("6.00");
         assert item(sending.put("offset",6000000)).status.contains("确认");
-        assert item(sending.put("message","已传 90%，原片已保留\n手机没有网络")).status.contains("连接");
+        h=item(sending.put("offset",6123456).put("message","已传 102%，原片已保留\n手机没有网络"));
+        assert h.status.contains("连接") && h.percent==100 && !h.message.contains("102%");
+        assert h.progressText.contains("6.00 / 6.00") && h.summary.equals("手机没有网络");
+        h=item(job("checking",false).put("message","电脑已收齐，暂时查不到结果\n手机没有网络"));
+        assert h.status.contains("收齐") && !h.canResume && h.summary.contains("查不到");
         assert item(new JSONObject()).group==HistoryItem.ACTIVE;
         assert item(job("uploading",true).put("message","未找到本地原片")).group==HistoryItem.ATTENTION;
         for(String state:new String[]{"queued","publishing","checking"}) {
@@ -29,7 +33,7 @@ public final class HistoryItemTest {
                 .put(row("视频号","published")).put(row("抖音","failed").put("label","发布失败"));
         JSONObject partial=job("partial",true).put("results",rows);
         h=item(partial);
-        assert h.group==HistoryItem.ATTENTION && h.summary.contains("抖音") && h.summary.contains("2/3");
+        assert h.group==HistoryItem.ATTENTION && h.summary.contains("抖音发布失败") && h.summary.contains("2/3");
         assert h.platforms.get(0).url.equals("https://example.org/v?q=1");
         assert h.platforms.get(1).url.isEmpty();
         assert h.platforms.get(2).label.equals("发布失败");

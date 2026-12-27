@@ -89,7 +89,7 @@ final class HistoryViews {
         return t;
     }
 
-    enum Mark { BACK, MORE, CLOSE, NEXT, VIDEO, OPEN, COPY }
+    enum Mark { BACK, MORE, CLOSE, NEXT, VIDEO, OPEN }
 
     View icon(Mark mark,int color) {
         return new View(a) {
@@ -119,9 +119,6 @@ final class HistoryViews {
                     case OPEN:
                         path.moveTo(5,19);path.lineTo(19,5);path.lineTo(19,16);
                         path.moveTo(8,5);path.lineTo(19,5);break;
-                    case COPY:
-                        path.addRoundRect(8,8,20,21,2,2,Path.Direction.CW);
-                        path.moveTo(4,16);path.lineTo(4,5);path.quadTo(4,3,6,3);path.lineTo(15,3);break;
                 }
             }
             @Override protected void onDraw(Canvas c) {

@@ -91,7 +91,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         live.setSurfaceTextureListener(this);
         replay=new VideoView(this);
         preview.addView(replay,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-        playback=new PreviewBar(this);
+        playback=new PreviewBar(this,replay);
         replay.setOnPreparedListener(mp->{
             mp.setLooping(false);
             mp.seekTo(1);
@@ -283,6 +283,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     }
     @Override protected void onPause(){
         resumed=false;
+        if(openHistory!=null) openHistory.pausePlayback();
         main.removeCallbacks(ticker);
         motion.disable();
         if(lens.recording())finishClip();

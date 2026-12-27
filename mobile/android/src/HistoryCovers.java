@@ -47,7 +47,8 @@ final class HistoryCovers {
     private static Cover decode(File file) {
         Cover cover=new Cover();
         if(!file.isFile()) return cover;
-        try(MediaMetadataRetriever reader=new MediaMetadataRetriever()) {
+        MediaMetadataRetriever reader=new MediaMetadataRetriever();
+        try {
             reader.setDataSource(file.getPath());
             String value=reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
             if(value!=null) {
@@ -67,7 +68,12 @@ final class HistoryCovers {
                     if(full!=cover.image) full.recycle();
                 }
             }
-        } catch(Exception ignored) {} // Restored records may no longer have a playable copy.
+        } catch(RuntimeException ignored) {
+            // Restored records may no longer have a playable copy.
+        } finally {
+            // release() also works on Android 8 and 9, before the AutoCloseable API.
+            try { reader.release(); } catch(Exception ignored) {}
+        }
         return cover;
     }
 }

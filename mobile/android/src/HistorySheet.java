@@ -24,6 +24,8 @@ final class HistorySheet {
     private final TextView status, message, transfer, updated, resume, backup;
     private final ProgressBar progress;
     private final LinearLayout platforms;
+    private Dialog player;
+    private VideoView video;
 
     HistorySheet(HistoryViews ui,HistoryItem item,Consumer<String> restore,Runnable retry,Runnable onClose) {
         this.ui=ui;
@@ -54,9 +56,15 @@ final class HistorySheet {
         sheet.addView(scroll,MATCH,WRAP);
         LinearLayout content=ui.box(true);
         scroll.addView(content);
+        LinearLayout headline=ui.box(false);
         status=ui.text("",16,WHITE,true);
         status.setPadding(0,ui.dp(6),0,ui.dp(6));
-        content.addView(status);
+        headline.addView(status,ui.stretch());
+        if(Transfer.file(a,id).isFile()) {
+            TextView preview=ui.button(item.local?"播放副本":"播放原片",GOLD,this::play);
+            headline.addView(preview,ui.dp(86),WRAP);
+        }
+        content.addView(headline,MATCH,WRAP);
         message=ui.text("",15,WHITE,false);
         message.setLineSpacing(ui.dp(3),1);
         content.addView(message);
@@ -85,7 +93,56 @@ final class HistorySheet {
         dialog.show();
     }
 
-    void dismiss() { dialog.dismiss(); }
+    void dismiss() {
+        if(player!=null) player.dismiss();
+        dialog.dismiss();
+    }
+    void pausePlayback() {
+        if(video!=null) video.pause();
+    }
+    private void play() {
+        if(player!=null) return;
+        LinearLayout page=ui.box(true);
+        page.setBackgroundColor(INK);
+        player=ui.screen(page,false);
+        LinearLayout bar=ui.box(false);
+        bar.addView(ui.iconButton(Mark.BACK,"返回详情",player::dismiss));
+        bar.addView(ui.text("视频预览",18,WHITE,true));
+        page.addView(bar,MATCH,ui.dp(54));
+        FrameLayout frame=new FrameLayout(a);
+        frame.setBackgroundColor(0xff000000);
+        video=new VideoView(a);
+        frame.addView(video,new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.CENTER));
+        page.addView(frame,new LinearLayout.LayoutParams(MATCH,0,1));
+        PreviewBar controls=new PreviewBar(a,video);
+        page.addView(controls,MATCH,ui.dp(60));
+        frame.setOnClickListener(v->controls.toggle());
+        video.setOnPreparedListener(mp->{
+            controls.reset(mp.getDuration());
+            if(a.resumed && video!=null) video.start();
+        });
+        video.setOnCompletionListener(mp->{ mp.seekTo(1); controls.tick(); });
+        video.setOnErrorListener((mp,what,extra)->{
+            a.toast("无法播放手机上的原片，发送记录仍会保留");
+            if(player!=null) player.dismiss();
+            return true;
+        });
+        Runnable tick=new Runnable() {
+            @Override public void run() {
+                controls.tick();
+                a.main.postDelayed(this,300);
+            }
+        };
+        player.setOnDismissListener(d->{
+            a.main.removeCallbacks(tick);
+            video.stopPlayback();
+            video=null;
+            player=null;
+        });
+        player.show();
+        video.setVideoPath(Transfer.file(a,id).getPath());
+        tick.run();
+    }
 
     void bind(HistoryItem item) {
         status.setTextColor(color(item.group));
@@ -96,7 +153,7 @@ final class HistorySheet {
                 !(item.percent>=0 && item.message.startsWith("上传中")));
         a.visible(progress,item.percent>=0);
         if(item.percent>=0) progress.setProgress(item.percent);
-        String info=item.percent>=0?item.summary:"";
+        String info=item.progressText;
         if(!item.canResume && item.total>0) info=(item.local?"本地上传 · ":"")+
                 String.format(Locale.ROOT,"%.2f MB",item.total/1e6);
         transfer.setText(info);
@@ -128,7 +185,10 @@ final class HistorySheet {
             LinearLayout open=ui.box(false);
             open.setGravity(Gravity.CENTER);
             open.setContentDescription("查看"+p.name+"作品");
-            open.addView(ui.line("查看",14,GOLD,true));
+            TextView view=ui.line("查看",14,GOLD,true);
+            a.fitText(view,1);
+            view.setGravity(Gravity.CENTER);
+            open.addView(view,ui.dp(37),WRAP);
             open.addView(ui.icon(Mark.OPEN,GOLD),ui.dp(16),ui.dp(16));
             ui.tap(open,()->open(p));
             row.addView(open,ui.dp(68),ui.dp(48));

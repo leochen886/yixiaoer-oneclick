@@ -24,12 +24,16 @@ final class HistoryList extends BaseAdapter {
     private final View[] bars=new View[TABS.length];
     private final List<HistoryItem> shown=new ArrayList<>();
     private final Collection<HistoryItem> all;
+    private final boolean compact;
+    private final int currentYear=Calendar.getInstance().get(Calendar.YEAR);
     private int filter;
 
     HistoryList(HistoryViews ui,LinearLayout page,Collection<HistoryItem> all,Consumer<HistoryItem> open) {
         this.ui=ui;
         this.all=all;
         CameraActivity a=ui.a;
+        compact=a.getResources().getConfiguration().screenWidthDp<350 ||
+                a.getResources().getConfiguration().fontScale>1.15f;
         covers=new HistoryCovers(a);
         LinearLayout strip=ui.box(false);
         strip.setPadding(ui.dp(6),0,ui.dp(6),0);
@@ -39,6 +43,7 @@ final class HistoryList extends BaseAdapter {
             LinearLayout cell=ui.box(true);
             cell.setGravity(Gravity.CENTER_HORIZONTAL);
             tabs[i]=ui.line(TABS[i],14,DIM,false);
+            tabs[i].setPadding(ui.dp(4),0,ui.dp(4),0);
             tabs[i].setGravity(Gravity.CENTER);
             a.fitText(tabs[i],1);
             cell.addView(tabs[i],MATCH,ui.dp(46));
@@ -78,7 +83,7 @@ final class HistoryList extends BaseAdapter {
         counts[0]=all.size();
         for(int i=0;i<TABS.length;i++) {
             boolean active=filter==i;
-            String title=TABS[i]+(counts[i]>0?" "+counts[i]:"");
+            String title=TABS[i]+(!compact && counts[i]>0?" "+counts[i]:"");
             if(!title.contentEquals(tabs[i].getText())) tabs[i].setText(title);
             tabs[i].setTextColor(active?GOLD:DIM);
             View cell=(View)tabs[i].getParent();
@@ -93,7 +98,6 @@ final class HistoryList extends BaseAdapter {
     void clearCovers() {
         covers.close();
         covers=new HistoryCovers(ui.a);
-        for(int i=0;i<list.getChildCount();i++) ((Row)list.getChildAt(i)).bound=null;
         list.invalidateViews();
     }
 
@@ -112,6 +116,7 @@ final class HistoryList extends BaseAdapter {
         private final TextView duration, date, status, summary;
         private final ProgressBar progress;
         private HistoryItem bound;
+        private HistoryCovers source;
         private Future<?> loading;
 
         Row() {
@@ -139,15 +144,13 @@ final class HistoryList extends BaseAdapter {
             LinearLayout info=ui.box(true);
             info.setPadding(ui.dp(14),0,ui.dp(6),0);
             addView(info,ui.stretch());
-            boolean stack=a.getResources().getConfiguration().screenWidthDp<350 ||
-                    a.getResources().getConfiguration().fontScale>1.15f;
-            LinearLayout heading=ui.box(stack);
+            LinearLayout heading=ui.box(compact);
             date=ui.line("",16,WHITE,true);
             status=ui.line("",13,GREEN,true);
             a.fitText(date,1);
             a.fitText(status,1);
-            heading.addView(date,stack?new LayoutParams(MATCH,WRAP):ui.stretch());
-            status.setPadding(stack?0:ui.dp(5),stack?ui.dp(3):0,0,0);
+            heading.addView(date,compact?new LayoutParams(MATCH,WRAP):ui.stretch());
+            status.setPadding(compact?0:ui.dp(5),compact?ui.dp(3):0,0,0);
             heading.addView(status,WRAP,WRAP);
             info.addView(heading,MATCH,WRAP);
             summary=ui.line("",13,DIM,false);
@@ -163,12 +166,16 @@ final class HistoryList extends BaseAdapter {
             addView(ui.icon(Mark.NEXT,0xff8594a2),ui.dp(16),ui.dp(24));
         }
         void bind(HistoryItem item) {
-            if(bound==item) return;
-            if(bound==null || !bound.id.equals(item.id)) {
+            if(bound==item && source==covers) return;
+            if(source!=covers || bound==null || !bound.id.equals(item.id)) {
+                source=covers;
                 if(loading!=null) loading.cancel(false);
                 image.setImageDrawable(null);
                 duration.setVisibility(GONE);
-                date.setText(DateFormat.format("MM月dd日  HH:mm",Long.parseLong(item.id)));
+                Calendar sent=Calendar.getInstance();
+                sent.setTimeInMillis(Long.parseLong(item.id));
+                String format=sent.get(Calendar.YEAR)==currentYear?"MM月dd日  HH:mm":"yyyy/MM/dd  HH:mm";
+                date.setText(DateFormat.format(format,sent));
                 bound=item;
                 loading=covers.load(item.id,cover->{
                     if(!bound.id.equals(item.id)) return;

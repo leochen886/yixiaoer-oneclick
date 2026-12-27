@@ -80,6 +80,9 @@ final class History {
         if(sheet!=null) sheet.dismiss();
         dialog.dismiss();
     }
+    void pausePlayback() {
+        if(sheet!=null) sheet.pausePlayback();
+    }
 
     // Coalesce bursts of chunk acknowledgements. Unchanged rows keep their covers and scroll position.
     private final SharedPreferences.OnSharedPreferenceChangeListener listener=(prefs,key)->{
@@ -206,7 +209,7 @@ final class History {
                 if(!visible()) return;
                 if(eligible.isEmpty()) { a.toast("没有可清理的已发布原片"); return; }
                 new AlertDialog.Builder(a).setTitle("清理 "+eligible.size()+" 条原片，约 "+total+"？")
-                    .setMessage("只删除应用内已全部发布的视频副本。手机相册、电脑原片和发送记录都会保留。")
+                    .setMessage("清理范围包括所有日期，不受当前筛选影响。只删除应用内已全部发布的视频副本。手机相册、电脑原片和发送记录都会保留。")
                     .setNegativeButton("保留",null).setPositiveButton("确认清理",(d,i)->removeCopies(eligible)).show();
             });
         });
