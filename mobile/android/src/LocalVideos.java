@@ -74,13 +74,18 @@ final class LocalVideos {
         return VideoImport.readSource(picked,Link.prefs(a).getString(VideoImport.PICKED_SOURCE,""));
     }
     boolean alreadySent() {
+        return sentId()!=null;
+    }
+    String sentId() {
         String hash=original();
-        if(hash.isEmpty()) return false;
+        if(hash.isEmpty()) return null;
         String pin=Link.prefs(a).getString("pin","");
-        for(String id:Transfer.jobs(a)) {
-            if(VideoImport.sameUpload(Transfer.read(a,id),hash,pin)) return true;
+        java.util.List<String> ids=Transfer.jobs(a);
+        for(int i=ids.size()-1;i>=0;i--) {
+            String id=ids.get(i);
+            if(VideoImport.sameUpload(Transfer.read(a,id),hash,pin)) return id;
         }
-        return false;
+        return null;
     }
 
     private final class Read implements Runnable {

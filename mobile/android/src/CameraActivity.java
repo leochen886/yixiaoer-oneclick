@@ -22,6 +22,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     PreviewBar playback;
     Updates updates;
     Backups backups;
+    History openHistory;
     TextureView live;
     VideoView replay;
     FrameLayout preview, root;
@@ -290,6 +291,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         super.onPause();
     }
     @Override protected void onDestroy(){
+        if(openHistory!=null) openHistory.close();
         local.cancel();
         lens.reader.shutdownNow();super.onDestroy();
     }
@@ -437,7 +439,10 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     }
     void submit(){
         if(scanning||!reviewing||busy||(fromLocal&&!playable))return;
-        if(fromLocal && local.alreadySent()){history();return;}
+        if(fromLocal) {
+            String sent=local.sentId();
+            if(sent!=null) { showHistory(null,sent); return; }
+        }
         action.cancelPendingInputEvents();
         replay.stopPlayback();
         boolean keepRecording=fromLocal&&draft.length()>0;
@@ -451,7 +456,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
             busy=true;
             reviewing=fromLocal=false;
             action.setEnabled(false);
-            new History(this,()->{busy=false;refreshDraft();});
+            showHistory(()->{busy=false;refreshDraft();},null);
         } else refreshDraft();
     }
     void pair(){
@@ -495,7 +500,12 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     }
     void history(){
         if(lens.recording()||scanning||busy||isFinishing())return;
-        new History(this,null);
+        showHistory(null,null);
+    }
+    private void showHistory(Runnable onReturn,String focus){
+        if(openHistory!=null)return;
+        if(replay.isPlaying())replay.pause();
+        openHistory=new History(this,onReturn,focus);
     }
     @Override public void onBackPressed(){
         if(scanning)cancelPair();

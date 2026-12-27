@@ -2,84 +2,160 @@ package cn.yaojin.camera;
 
 import android.app.*;
 import android.content.*;
-import android.graphics.Typeface;
 import android.text.format.DateFormat;
-import android.text.util.Linkify;
 import android.view.*;
 import android.widget.*;
+import java.io.File;
 import java.util.*;
+import java.util.concurrent.*;
 import org.json.*;
 
-/** Live, scrollable receipts. A connection check never sends a video. */
+import static cn.yaojin.camera.CameraActivity.*;
+import static cn.yaojin.camera.HistoryViews.*;
+
+/** Live history. Inspecting a receipt never submits a video or unpauses a backup. */
 final class History {
     private final CameraActivity a;
-    private final TextView body;
-    private final AlertDialog dialog;
-    private final Button retry, vpn, restored;
-    private boolean checking;
+    private final HistoryViews ui;
+    private final Dialog dialog;
+    private final HistoryList list;
+    private final TextView connection;
+    private final Map<String,HistoryItem> items=new TreeMap<>(Collections.reverseOrder());
+    private final Set<String> changed=new HashSet<>();
+    private final ExecutorService reader=Executors.newSingleThreadExecutor();
+    private final Thread receipts;
+    private HistorySheet sheet;
+    private boolean checking, cleaning, pairOnReturn;
+    private String focus;
 
-    History(CameraActivity a,Runnable returnToRecording) {
+    History(CameraActivity a,Runnable returnToRecording,String focus) {
         this.a=a;
-        LinearLayout panel=new LinearLayout(a);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(a.dp(20),a.dp(12),a.dp(20),0);
-        LinearLayout buttons=new LinearLayout(a);
-        panel.addView(buttons);
-        retry=button(buttons,"继续传输",()->{
-            Transfer.resume(a);
-            a.toast("正在连接电脑，将从上次进度继续");
-        });
-        button(buttons,"检查连接",this::check);
-        vpn=button(panel,"打开 Tailscale",this::tailscale);
-        restored=button(panel,"查看已暂停的备份",this::paused);
-        ScrollView scroll=new ScrollView(a);
-        panel.addView(scroll,new LinearLayout.LayoutParams(-1,-2,1));
-        body=new TextView(a);
-        body.setTextSize(15);
-        body.setPadding(0,a.dp(14),0,a.dp(12));
-        body.setLineSpacing(a.dp(3),1);
-        body.setTextIsSelectable(true);
-        body.setAutoLinkMask(Linkify.WEB_URLS);
-        scroll.addView(body);
-        dialog=new AlertDialog.Builder(a).setTitle("发送记录").setView(panel)
-            .setNegativeButton(returnToRecording!=null?"返回录制草稿":"返回",null)
-            .setNeutralButton("清理已发布原片",(v,i)->clean()).create();
-        if(returnToRecording!=null) dialog.setCanceledOnTouchOutside(false);
-        Thread receipts=new Thread(()->{
+        this.focus=focus;
+        ui=new HistoryViews(a);
+        LinearLayout page=ui.box(true);
+        dialog=ui.screen(page,false);
+        LinearLayout header=ui.box(false);
+        header.setMinimumHeight(ui.dp(58));
+        header.setPadding(ui.dp(4),0,ui.dp(4),0);
+        page.addView(header,MATCH,WRAP);
+        header.addView(ui.iconButton(Mark.BACK,"返回",dialog::dismiss));
+        TextView title=ui.line("发送记录",20,WHITE,true);
+        a.fitText(title,1);
+        header.addView(title,ui.stretch());
+        connection=ui.button(Link.paired(a)?"检查连接":"连接电脑",GOLD,this::check);
+        header.addView(connection,ui.dp(84),WRAP);
+        header.addView(ui.iconButton(Mark.MORE,"更多操作",this::options));
+        if(returnToRecording!=null) {
+            TextView back=ui.button("返回录制草稿",GOLD,dialog::dismiss);
+            back.setBackgroundColor(PANEL);
+            page.addView(back,MATCH,WRAP);
+        }
+        list=new HistoryList(ui,page,items.values(),this::details);
+        receipts=new Thread(()->{
             try { Transfer.refreshReceipts(a.getApplicationContext()); }
-            catch(InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); }
             catch(Exception e) {
-                a.main.post(()->{ if(dialog.isShowing()) a.toast("暂时无法核对发布结果，已保留上次记录"); });
+                a.main.post(()->{ if(visible()) a.toast("暂时无法核对发布结果，已保留上次记录"); });
             }
         },"yaojin-receipts");
         dialog.setOnDismissListener(d->{
-            a.main.removeCallbacks(tick);
+            Link.prefs(a).unregisterOnSharedPreferenceChangeListener(listener);
+            a.main.removeCallbacks(reload);
+            reader.shutdownNow();
+            list.close();
             receipts.interrupt();
-            if(returnToRecording!=null && !a.isDestroyed() && !a.isFinishing()) returnToRecording.run();
+            a.openHistory=null;
+            if(a.isDestroyed() || a.isFinishing()) return;
+            if(returnToRecording!=null) returnToRecording.run();
+            if(pairOnReturn) a.pair();
         });
         dialog.show();
-        tick.run();
+        Link.prefs(a).registerOnSharedPreferenceChangeListener(listener);
+        reader.execute(()->read(Transfer.jobs(a)));
         if(Link.paired(a)) receipts.start();
     }
-    private Button button(LinearLayout row,String label,Runnable action) {
-        Button b=new Button(a);
-        b.setAllCaps(false); b.setText(label); b.setTextSize(14); b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setOnClickListener(v->action.run());
-        row.addView(b,new LinearLayout.LayoutParams(row.getOrientation()==LinearLayout.VERTICAL?-1:0,-2,1));
-        return b;
+    private boolean visible() { return dialog.isShowing() && !a.isDestroyed() && !a.isFinishing(); }
+
+    void close() {
+        if(sheet!=null) sheet.dismiss();
+        dialog.dismiss();
     }
-    void check() {
-        if(!Link.paired(a)) { a.toast("请先连接电脑"); return; }
+
+    // Coalesce bursts of chunk acknowledgements. Unchanged rows keep their covers and scroll position.
+    private final SharedPreferences.OnSharedPreferenceChangeListener listener=(prefs,key)->{
+        if(key==null || !key.startsWith(Transfer.JOB) || !visible()) return;
+        String id=key.substring(Transfer.JOB.length());
+        if(!id.matches("[0-9]{1,18}")) return;
+        if(changed.isEmpty()) scheduleReload();
+        changed.add(id);
+    };
+    private void scheduleReload() { a.main.postDelayed(reload,250); }
+    private final Runnable reload=()->{
+        List<String> ids=new ArrayList<>(changed);
+        changed.clear();
+        reader.execute(()->read(ids));
+    };
+    private void read(List<String> ids) {
+        Map<String,HistoryItem> updates=new HashMap<>();
+        for(String id:ids) {
+            if(Thread.currentThread().isInterrupted()) return;
+            updates.put(id,new HistoryItem(id,Transfer.read(a,id)));
+        }
+        a.main.post(()->{
+            if(!visible()) return;
+            items.putAll(updates);
+            list.refresh();
+            if(sheet!=null && updates.containsKey(sheet.id)) sheet.bind(items.get(sheet.id));
+            if(focus!=null) {
+                HistoryItem match=items.get(focus);
+                focus=null;
+                if(match!=null && sheet==null) details(match);
+            }
+        });
+    }
+    private void details(HistoryItem item) {
+        if(sheet!=null) return;
+        sheet=new HistorySheet(ui,item,this::resumeBackup,this::retry,()->sheet=null);
+    }
+
+    private void options() {
+        ArrayList<String> labels=new ArrayList<>();
+        ArrayList<Runnable> actions=new ArrayList<>();
+        if(Link.paired(a)) {
+            for(HistoryItem item:items.values()) if(item.canResume) {
+                labels.add("继续传输");
+                actions.add(this::retry);
+                break;
+            }
+            labels.add("打开 Tailscale");
+            actions.add(this::tailscale);
+        }
+        labels.add("清理已发布原片");
+        actions.add(this::clean);
+        new AlertDialog.Builder(a).setItems(labels.toArray(new String[0]),(d,i)->actions.get(i).run())
+                .setNegativeButton("取消",null).show();
+    }
+    private void check() {
+        if(!Link.paired(a)) {
+            pairOnReturn=true;
+            dialog.dismiss();
+            return;
+        }
         if(checking) return;
         checking=true;
-        a.toast("正在检查电脑连接…");
+        connection.setText("检查中…");
         new Thread(()->{
             String text;
-            try {
-                text=Link.check(a);
-            } catch(Exception e) { text=Link.problem(a,e); }
+            try { text=Link.check(a); }
+            catch(Exception e) { text=Link.problem(a,e); }
             String result=text;
-            a.main.post(()->{checking=false; if(dialog.isShowing()) a.toast(result);});
+            a.main.post(()->{
+                checking=false;
+                if(!visible()) return;
+                connection.setText("检查连接");
+                new AlertDialog.Builder(a).setTitle("电脑连接").setMessage(result)
+                    .setPositiveButton("知道了",null).setNeutralButton("打开 Tailscale",(d,i)->tailscale()).show();
+            });
         },"yaojin-ping").start();
     }
     private void tailscale() {
@@ -89,80 +165,67 @@ final class History {
         } catch(ActivityNotFoundException ignored) {}
         a.toast("请在手机上安装并打开 Tailscale");
     }
-    private final Runnable tick=new Runnable() {
-        @Override public void run() {
-            if(!dialog.isShowing() || a.isDestroyed()) return;
-            List<String> ids=Transfer.jobs(a);
-            Collections.reverse(ids);
-            boolean pending=false, complete=false, paused=false;
-            StringBuilder rows=new StringBuilder();
-            for(String id:ids) {
+    private void retry() {
+        if(!Link.paired(a)) { a.toast("请先连接电脑"); return; }
+        Transfer.resume(a);
+        a.toast("正在连接电脑，将从上次进度继续");
+    }
+    private void resumeBackup(String id) {
+        if(!Link.paired(a)) { a.toast("请先连接电脑"); return; }
+        new AlertDialog.Builder(a).setTitle("继续发送这条备份？")
+            .setMessage(DateFormat.format("yyyy/MM/dd HH:mm:ss",Long.parseLong(id))+
+                "\n请先核对麦田。继续后会查询电脑进度，尚未送达的原片会继续传输并公开发布到已开启的平台。")
+            .setNegativeButton("保持暂停",null).setPositiveButton("确认继续",(d,i)->{
                 JSONObject job=Transfer.read(a,id);
-                boolean finished=job.optBoolean("finished");
-                pending|=!finished;
-                paused|=job.optBoolean("paused");
-                complete|="done".equals(job.optString("state")) && Transfer.file(a,id).exists();
-                rows.append(DateFormat.format("MM/dd HH:mm",Long.parseLong(id)))
-                    .append("  ·  ").append(Receipts.display(job,job.optString("message","等待传输"))).append('\n');
-                long total=job.optLong("total");
-                if(!finished && !job.optBoolean("received") && total>0)
-                    rows.append(String.format(Locale.ROOT,"电脑已收 %.2f / %.2f MB  %s\n",
-                                job.optLong("offset")/1e6,total/1e6,job.optString("route")));
-                if(!finished && job.has("updated"))
-                    rows.append("上次更新 ").append(DateFormat.format("HH:mm:ss",job.optLong("updated"))).append('\n');
-                JSONArray platforms=job.optJSONArray("results");
-                if(platforms!=null) for(int i=0;i<platforms.length();i++) {
-                    JSONObject p=platforms.optJSONObject(i);
-                    if(p==null) continue;
-                    String label=p.optString("label");
-                    if(label.isEmpty()) label="published".equals(p.optString("state"))?"已发布":"待核对";
-                    rows.append(p.optString("name")).append(" · ").append(label).append('\n');
-                    String url=p.optString("url");
-                    if(url.startsWith("https://")) rows.append(url).append('\n');
-                }
-                rows.append('\n');
-            }
-            if(ids.isEmpty()) rows.append("还没有发送过视频。录制或选择本地视频后，在预览页点「发送」。");
-            if(pending) rows.append("断线后会自动重试。保持电脑接收端开启，在家可开同网直传，出门请连接 Tailscale。");
-            if(!rows.toString().contentEquals(body.getText())) body.setText(rows.toString());
-            retry.setEnabled(pending && Link.paired(a));
-            a.visible(vpn,Link.paired(a));
-            a.visible(restored,paused);
-            a.visible(dialog.getButton(AlertDialog.BUTTON_NEUTRAL),complete);
-            a.main.postDelayed(this,1000);
-        }
-    };
-    private void paused() {
-        List<String> ids=new ArrayList<>(), text=new ArrayList<>();
-        for(String id:Transfer.jobs(a)) if(Transfer.read(a,id).optBoolean("paused")) {
-            ids.add(id);
-            text.add(DateFormat.format("yyyy/MM/dd HH:mm:ss",Long.parseLong(id)).toString());
-        }
-        if(!Link.paired(a)) { a.toast("请先在设置里连接电脑"); return; }
-        new AlertDialog.Builder(a).setTitle("选择一条恢复的记录")
-            .setItems(text.toArray(new String[0]),(d,i)->{
-                String id=ids.get(i);
-                JSONObject job=Transfer.read(a,id);
-                new AlertDialog.Builder(a).setTitle(text.get(i))
-                    .setMessage("请先核对麦田。继续后会查询电脑进度，尚未送达的原片会继续传输并公开发布到已开启的平台。")
-                    .setNegativeButton("保持暂停",null).setPositiveButton("确认继续",(x,y)->{
-                        try {
-                            job.remove("paused");
-                            job.put("finished",false).put("message","等待连接电脑");
-                            if(!Link.prefs(a).edit().putString(Transfer.JOB+id,job.toString()).commit())
-                                throw new JSONException("存储失败");
-                            Transfer.resume(a);
-                        } catch(JSONException e) { a.toast("无法继续，请检查手机存储空间"); }
-                    }).show();
-            }).setNegativeButton("返回",null).show();
+                if(!job.optBoolean("paused")) return;
+                try {
+                    job.remove("paused");
+                    job.put("finished",false).put("message","等待连接电脑");
+                    if(!Link.prefs(a).edit().putString(Transfer.JOB+id,job.toString()).commit())
+                        throw new JSONException("存储失败");
+                    Transfer.resume(a);
+                } catch(JSONException e) { a.toast("无法继续，请检查手机存储空间"); }
+            }).show();
     }
     private void clean() {
-        new AlertDialog.Builder(a).setMessage("只清理应用内已全部发布的视频副本。手机相册、电脑原片和发送记录都会保留。")
-                .setNegativeButton("保留",null).setPositiveButton("清理",(x,y)->{
-                    int count=0;
-                    for(String id:Transfer.jobs(a)) if("done".equals(Transfer.read(a,id).optString("state"))
-                            && Transfer.file(a,id).delete()) count++;
-                    a.toast("已清理 "+count+" 条原片");
-                }).show();
+        if(cleaning) return;
+        cleaning=true;
+        reader.execute(()->{
+            List<String> eligible=new ArrayList<>();
+            long size=0;
+            for(String id:Transfer.jobs(a)) {
+                File file=Transfer.file(a,id);
+                if(file.isFile() && new HistoryItem(id,Transfer.read(a,id)).canClean) {
+                    eligible.add(id);
+                    size+=file.length();
+                }
+            }
+            String total=String.format(Locale.ROOT,"%.1f MB",size/1e6);
+            a.main.post(()->{
+                cleaning=false;
+                if(!visible()) return;
+                if(eligible.isEmpty()) { a.toast("没有可清理的已发布原片"); return; }
+                new AlertDialog.Builder(a).setTitle("清理 "+eligible.size()+" 条原片，约 "+total+"？")
+                    .setMessage("只删除应用内已全部发布的视频副本。手机相册、电脑原片和发送记录都会保留。")
+                    .setNegativeButton("保留",null).setPositiveButton("确认清理",(d,i)->removeCopies(eligible)).show();
+            });
+        });
+    }
+    private void removeCopies(List<String> eligible) {
+        cleaning=true;
+        reader.execute(()->{
+            int count=0;
+            // Never include clips that finished after the user saw the confirmation.
+            for(String id:eligible) if(new HistoryItem(id,Transfer.read(a,id)).canClean
+                    && Transfer.file(a,id).delete()) count++;
+            String result="已清理 "+count+" 条原片"+(count<eligible.size()?"，其余已保留":"");
+            a.main.post(()->{
+                cleaning=false;
+                if(visible()) {
+                    list.clearCovers();
+                    a.toast(result);
+                }
+            });
+        });
     }
 }
