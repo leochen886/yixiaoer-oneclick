@@ -7,7 +7,7 @@ import org.json.*;
 /** A read-only presentation of one durable job. "Finished" can also mean failed or paused. */
 final class HistoryItem {
     static final int ALL=0, ACTIVE=1, ATTENTION=2, DONE=3;
-    final String id, status, summary, message, progressText;
+    final String id, status, summary, message, progressText, videoDetails;
     final int group, percent, published;
     final boolean paused, canResume, canClean, received, local;
     final long updated, total;
@@ -51,6 +51,7 @@ final class HistoryItem {
         local=job.has("sourceSha");
         updated=job.optLong("updated");
         total=job.optLong("total");
+        videoDetails=VideoInfo.details(job);
         String route=job.optString("route");
         boolean finished=job.optBoolean("finished");
         String state=job.optString("state");

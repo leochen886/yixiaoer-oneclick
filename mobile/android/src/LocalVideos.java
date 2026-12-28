@@ -13,6 +13,7 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
+import org.json.*;
 
 /** Single-document access. The gallery original never becomes a writable path or an upload job. */
 final class LocalVideos {
@@ -20,6 +21,8 @@ final class LocalVideos {
     final File picked;
     private final CameraActivity a;
     private Read active;
+    private Uri lastSelected;
+    private VideoQuality nextPick;
     private AlertDialog errorDialog;
     private static boolean cleaned;
 
@@ -36,7 +39,11 @@ final class LocalVideos {
     }
 
     void choose() {
+        choose(a.quality());
+    }
+    private void choose(VideoQuality mode) {
         if(!a.resumed || a.busy || a.scanning || a.lens.recording()) return;
+        nextPick=mode;
         Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("video/*")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY,true)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -54,9 +61,36 @@ final class LocalVideos {
             a.toast("请从手机里选择一个视频文件");
             return;
         }
+        start(uri,nextPick==null?a.quality():nextPick,"");
+    }
+    void changeQuality(VideoQuality mode) {
+        if(!a.resumed || a.busy || !a.fromLocal) return;
+        if(lastSelected==null || original().isEmpty()) {
+            a.toast("请重新选择相册原件，当前预览会保留到准备完成");
+            choose(mode);
+            return;
+        }
+        // The previous compressed preview is never used as input to the next encode.
+        start(lastSelected,mode,original());
+    }
+    private void start(Uri uri,VideoQuality mode,String expectedHash) {
         a.busy=true;
-        active=new Read(uri);
+        a.replay.stopPlayback();
+        a.lens.close();
+        a.action.setEnabled(false);
+        active=new Read(uri,mode,expectedHash);
         active.start();
+    }
+    void forget() {
+        lastSelected=null;
+        Link.prefs(a).edit().remove(VideoImport.PICKED_SOURCE).remove(VideoInfo.PICKED).apply();
+    }
+    JSONObject info() {
+        if(!original().isEmpty()) {
+            try { return new JSONObject(Link.prefs(a).getString(VideoInfo.PICKED,"{}")); }
+            catch(JSONException ignored) {}
+        }
+        return new JSONObject();
     }
     void cancel() {
         if(errorDialog!=null) errorDialog.dismiss();
@@ -90,6 +124,8 @@ final class LocalVideos {
 
     private final class Read implements Runnable {
         final Uri uri;
+        final VideoQuality mode;
+        final String expectedHash;
         final CancellationSignal signal=new CancellationSignal();
         final Thread thread=new Thread(this,"yaojin-local-video");
         final ProgressBar progress=new ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal);
@@ -97,9 +133,12 @@ final class LocalVideos {
         final AlertDialog dialog;
         long lastUpdate;
         String sourceHash="";
+        JSONObject measures;
 
-        Read(Uri uri) {
+        Read(Uri uri,VideoQuality mode,String expectedHash) {
             this.uri=uri;
+            this.mode=mode;
+            this.expectedHash=expectedHash;
             LinearLayout panel=new LinearLayout(a);
             panel.setOrientation(LinearLayout.VERTICAL);
             panel.setPadding(a.dp(22),a.dp(16),a.dp(22),0);
@@ -144,28 +183,31 @@ final class LocalVideos {
         void converting(int percent) {
             a.main.post(()->{
                 if(active!=this) return;
-                dialog.setTitle("正在转换视频");
+                dialog.setTitle(mode==VideoQuality.HD?"正在转换视频":"正在准备"+mode.label+"副本");
                 progress.setIndeterminate(percent<0);
                 if(percent>=0) progress.setProgress(percent);
                 message.setText((percent==-2?"正在尝试另一种转换方式…":
-                        "正在准备兼容副本"+(percent<0?"…":"  "+percent+"%"))+
-                        "\n相册原件不变，预览后再发送。");
+                        "处理进度"+(percent<0?"…":"  "+percent+"%"))+
+                        "\n请保持应用打开。相册原件不变，预览后再发送。");
             });
         }
         @Override public void run() {
             File stage=null;
             String failure=null;
+            long start=SystemClock.elapsedRealtime();
             try(AssetFileDescriptor fd=a.getContentResolver().openAssetFileDescriptor(uri,"r",signal)) {
                 if(fd==null) throw new IOException();
                 try(InputStream input=fd.createInputStream()) {
                     MessageDigest hash=MessageDigest.getInstance("SHA-256");
                     VideoImport.Prepared prepared=VideoImport.prepare(a.getFilesDir(),new DigestInputStream(input,hash),
-                            fd.getLength(),this::update,LocalVideos::inspect,
-                            VideoQuality.read(Link.prefs(a).getString("quality","")),(source,output,plan)->
+                            fd.getLength(),this::update,LocalVideos::inspect,mode,(source,output,plan)->
                                 new VideoConverter(a,signal,output,this::converting).convert(source,plan));
                     stage=prepared.file;
                     // Match one original across all qualities, including an unchanged AVC file.
                     sourceHash=Link.hex(hash.digest());
+                    if(!expectedHash.isEmpty() && !expectedHash.equals(sourceHash))
+                        throw new VideoImport.Invalid("相册原件已变化，请重新选择。");
+                    measures=VideoInfo.imported(prepared,mode,SystemClock.elapsedRealtime()-start);
                 }
             } catch(VideoImport.Invalid e) { failure=e.getMessage(); }
             catch(InterruptedException | OperationCanceledException e) { failure="已取消读取。"; }
@@ -185,8 +227,11 @@ final class LocalVideos {
                 if(error==null) {
                     try {
                         VideoImport.accept(stage,picked);
+                        lastSelected=uri;
                         Link.prefs(a).edit().putString(VideoImport.PICKED_SOURCE,
-                                VideoImport.sourceTag(picked,sourceHash)).apply();
+                                VideoImport.sourceTag(picked,sourceHash))
+                                .putString(VideoInfo.PICKED,measures.toString())
+                                .putString("quality",mode.name()).apply();
                     }
                     catch(IOException e) { error="保存预览失败，请检查手机存储空间。"; }
                 }
@@ -195,10 +240,12 @@ final class LocalVideos {
                     if(!a.resumed) {a.toast(error);return;}
                     CharSequence previous=a.status.getText();
                     a.status.setText("本次选片未发送");
-                    errorDialog=new AlertDialog.Builder(a).setTitle("未导入视频").setMessage(error)
+                    AlertDialog.Builder alert=new AlertDialog.Builder(a).setTitle("未导入视频").setMessage(error)
                             .setNegativeButton("返回",null)
-                            .setPositiveButton("重新选择",(d,i)->choose())
-                            .setOnDismissListener(d->{
+                            .setPositiveButton("重新选择",(d,i)->choose(mode));
+                    if(mode!=VideoQuality.HD) alert.setNeutralButton("试用高清",(d,i)->
+                            LocalVideos.this.start(uri,VideoQuality.HD,expectedHash));
+                    errorDialog=alert.setOnDismissListener(d->{
                                 errorDialog=null;
                                 if("本次选片未发送".contentEquals(a.status.getText())) a.status.setText(previous);
                             }).show();

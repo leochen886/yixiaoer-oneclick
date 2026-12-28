@@ -50,6 +50,9 @@ final class VideoConverter implements Transformer.Listener {
         });
         Transformer.Builder builder=new Transformer.Builder(context)
                 .setAssetLoaderFactory(new ExoPlayerAssetLoader.Factory(context,decoders.build(),Clock.DEFAULT))
+                // Both the preview and the PC open complete files. Don't send 400 KB
+                // of reserved space for progressive playback with every short clip.
+                .setMuxerFactory(new InAppMp4Muxer.Factory().setAttemptStreamableOutputEnabled(false))
                 .setLooper(handler.getLooper()).setUsePlatformDiagnostics(false)
                 .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
                 .setMaxDelayBetweenMuxerSamplesMs(30000).addListener(this);

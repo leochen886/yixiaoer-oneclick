@@ -107,7 +107,8 @@ final class Backups {
         for(String id:Transfer.jobs(a)) jobs.put(id,Transfer.read(a,id));
         data.put("jobs",jobs);
         String sourceHash=a.local.original();
-        if(!sourceHash.isEmpty()) data.put(VideoImport.PICKED_SOURCE,sourceHash);
+        if(!sourceHash.isEmpty()) data.put(VideoImport.PICKED_SOURCE,sourceHash)
+                .put(VideoInfo.PICKED,a.local.info());
         if(Link.paired(a)) for(String s:new String[]{"host","pin","token"}) data.put(s,p.getString(s,""));
         try(OutputStream out=a.getContentResolver().openOutputStream(uri,"wt")) {
             if(out==null) throw new IOException();
@@ -182,8 +183,11 @@ final class Backups {
             }
             if(added.contains(a.local.picked)) {
                 keys.add(VideoImport.PICKED_SOURCE);
+                keys.add(VideoInfo.PICKED);
                 editor.putString(VideoImport.PICKED_SOURCE,VideoImport.sourceTag(
                         a.local.picked,data.optString(VideoImport.PICKED_SOURCE)));
+                JSONObject info=data.optJSONObject(VideoInfo.PICKED);
+                editor.putString(VideoInfo.PICKED,info==null?"{}":info.toString());
             }
             if(!editor.commit()) {
                 SharedPreferences.Editor rollback=p.edit();

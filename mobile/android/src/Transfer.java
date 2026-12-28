@@ -106,10 +106,11 @@ public final class Transfer extends Service {
             Link.prefs(c).edit().putString("latest","后台受限，原片已保留，点这里继续传输").apply();
         }
     }
-    static boolean submit(Context c, File draft, String sourceHash) {
+    static boolean submit(Context c, File draft, String sourceHash,JSONObject video) {
         JSONObject job=new JSONObject();
         try {
-            job.put("message","等待传输");
+            job.put("message","等待传输").put("video",video)
+                    .put("submittedAt",System.currentTimeMillis()).put("total",draft.length());
             if(!sourceHash.isEmpty())
                 job.put("sourceSha",sourceHash).put("sourcePin",Link.prefs(c).getString("pin",""));
         } catch(JSONException e) {return false;}

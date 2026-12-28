@@ -63,6 +63,10 @@ final class Delivery {
             }
             if (TERMINAL.contains(state) || PROCESSING.contains(state)) {
                 if (length > 0 && offset != length) throw new IOException("电脑回执长度异常");
+                // First confirmation only. Include local queue/retry time, never publishing time.
+                long start=job.optLong("submittedAt"), now=System.currentTimeMillis();
+                if(!received && start>0 && now>=start && !job.has("arrivalMs"))
+                    job.put("arrivalMs",now-start);
                 job.remove("chunk");
                 job.put("received", true).put("state", state).put("offset", offset)
                    .put("results", response.optJSONArray("results"));

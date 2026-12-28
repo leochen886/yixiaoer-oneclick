@@ -16,6 +16,19 @@ public final class HistoryItemTest {
         HistoryItem h=item(sending);
         assert h.group==HistoryItem.ACTIVE && h.percent==41 && h.canResume;
         assert !h.canClean && h.summary.contains("2.50") && h.summary.contains("6.00");
+        assert h.videoDetails.isEmpty():"no invented metrics on legacy records";
+        JSONObject compact=job("done",true).put("sourceSha","aaa").put("arrivalMs",79500)
+                .put("video",new JSONObject().put("shortSide",720).put("sourceBytes",24000000)
+                        .put("preparedMs",3900).put("converted",true));
+        h=item(compact);
+        assert h.videoDetails.contains("720P") && h.videoDetails.contains("75%"):h.videoDetails;
+        assert h.videoDetails.contains("1 分 20 秒") && h.videoDetails.contains("3.9 秒"):h.videoDetails;
+        assert h.videoDetails.contains("24.0 MB");
+        compact.getJSONObject("video").put("sourceBytes",3000000);
+        assert !item(compact).videoDetails.contains("%"):"compatibility conversion can be larger";
+        assert !item(compact.put("arrivalMs",-10)).videoDetails.contains("收齐");
+        assert item(job("done",true).put("video",new JSONObject().put("shortSide",480)))
+                .videoDetails.contains("480P");
         assert item(sending.put("offset",6000000)).status.contains("确认");
         h=item(sending.put("offset",6123456).put("message","已传 102%，原片已保留\n手机没有网络"));
         assert h.status.contains("连接") && h.percent==100 && !h.message.contains("102%");

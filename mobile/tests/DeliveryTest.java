@@ -31,18 +31,23 @@ public class DeliveryTest {
         try {
             Files.write(clip.toPath(),sample);
             FakePC pc=new FakePC();
-            JSONObject job=new JSONObject();
+            JSONObject job=new JSONObject().put("submittedAt",System.currentTimeMillis()-8000);
             Delivery.Progress save=(text,finished)->job.put("finished",finished);
             pc.lost=true;
             try { Delivery.advance(clip,job,pc,save); throw new AssertionError(); }
             catch(IOException e) { assert "reply lost".equals(e.getMessage()); }
             assert job.has("sha") && !job.optBoolean("finished");
+            assert !job.has("arrivalMs"):"interrupted uploads are not finished";
             for(int i=0;i<4 && !job.optBoolean("received");i++) Delivery.advance(clip,job,pc,save);
             assert job.getBoolean("received") && !job.getBoolean("finished");
+            long arrival=job.optLong("arrivalMs");
+            assert arrival>=8000:"count until the first receipt, including retries";
             assert Arrays.equals(sample,pc.bytes.toByteArray());
             int sent=pc.puts;
             pc.published=true;
+            job.put("submittedAt",System.currentTimeMillis()-120000);
             Delivery.advance(clip,job,pc,save);
+            assert job.optLong("arrivalMs")==arrival:"publishing time must not change the upload time";
             assert job.getBoolean("finished") && pc.puts==sent;
             assert "done".equals(job.optString("state"));
             // A replaced PC must not silently republish an already delivered clip.

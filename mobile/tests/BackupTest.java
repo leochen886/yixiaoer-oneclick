@@ -39,7 +39,10 @@ public class BackupTest {
         Files.write(new File(dir,"picked.mp4").toPath(),new byte[]{4,5,6,7});
         String inputSha=Delivery.digest(new File(dir,"draft.mp4"));
         data.put(VideoImport.PICKED_SOURCE,inputSha);
-        original.put("sourceSha",inputSha);
+        JSONObject quality=VideoInfo.imported(new VideoImport.Prepared(
+                new File(dir,"picked.mp4"),20,true,480),VideoQuality.LITE,2300);
+        data.put(VideoInfo.PICKED,quality);
+        original.put("sourceSha",inputSha).put("video",VideoInfo.measured(720));
         Files.write(new File(dir,"video-pick-temp.part").toPath(),new byte[]{1});
         ByteArrayOutputStream withPick=new ByteArrayOutputStream();
         BackupFile.write(withPick,PASS,data,dir);
@@ -47,6 +50,10 @@ public class BackupTest {
         JSONObject imported=BackupFile.read(new ByteArrayInputStream(withPick.toByteArray()),PASS,both);
         assert imported.getJSONArray("media").length()==3 && imported.getJSONObject("jobs").length()==2;
         assert imported.getString(VideoImport.PICKED_SOURCE).equals(inputSha);
+        JSONObject info=imported.getJSONObject(VideoInfo.PICKED);
+        assert info.getString("mode").equals("LITE") && info.getInt("shortSide")==480;
+        assert VideoInfo.preview(info,4,0).contains("省 80%");
+        assert imported.getJSONObject("jobs").getJSONObject(id).getJSONObject("video").getInt("shortSide")==720;
         assert imported.getJSONObject("jobs").getJSONObject(id).getString("sourceSha").equals(inputSha);
         assert Arrays.equals(Files.readAllBytes(new File(both,"picked.mp4").toPath()),new byte[]{4,5,6,7});
         assert Arrays.equals(Files.readAllBytes(new File(both,"draft.mp4").toPath()),new byte[]{7,8,9});

@@ -156,6 +156,7 @@ final class HistorySheet {
         String info=item.progressText;
         if(!item.canResume && item.total>0) info=(item.local?"本地上传 · ":"")+
                 String.format(Locale.ROOT,"%.2f MB",item.total/1e6);
+        if(!item.videoDetails.isEmpty()) info+=(info.isEmpty()?"":"\n")+item.videoDetails;
         transfer.setText(info);
         a.visible(transfer,!info.isEmpty() && !info.equals(item.message));
         a.visible(updated,item.updated>0 && !complete);

@@ -27,9 +27,10 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     VideoView replay;
     FrameLayout preview, root;
     TextView title, status, record, action, flip, history, help, timer, logo, guide, subtitle, redo, choose, badge;
+    TextView qualityButton,measurements;
     OrientationEventListener motion;
     long started;
-    int angle;
+    int angle,previewSide;
     boolean back, scanning, resumed, busy, reviewing, denied, fromLocal, playable;
     VideoQuality quality(){return VideoQuality.read(Link.prefs(this).getString("quality",""));}
     int dp(float d){return (int)(d*getResources().getDisplayMetrics().density+.5);}
@@ -96,6 +97,8 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         replay.setOnPreparedListener(mp->{
             mp.setLooping(false);
             mp.seekTo(1);
+            previewSide=Math.min(mp.getVideoWidth(),mp.getVideoHeight());
+            if(reviewing && !scanning) showSizes();
             if(fromLocal && !scanning) {
                 playback.reset(mp.getDuration());
                 localReady(mp.getDuration()>0);
@@ -135,6 +138,14 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         badge=label(preview,"",12,WHITE,TL,-2,28,12,12);
         badge.setPadding(dp(10),0,dp(10),0);
         badge.setBackground(pill(0x990d1116,14));
+        measurements=label(preview,"",13,WHITE,TL,-1,46,10,1);
+        measurements.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);
+        measurements.setLineSpacing(dp(2),1);
+        ((FrameLayout.LayoutParams)measurements.getLayoutParams()).rightMargin=dp(112);
+        fitText(measurements,2);
+        qualityButton=label(preview,"",13,GOLD,TR,100,38,8,5);
+        button(qualityButton,0xea18212a,this::chooseQuality);
+        fitText(qualityButton,1);
         history=label(root,"发送记录",13,GOLD,TR,86,46,8,3);
         history.setOnClickListener(v->history());
         guide=label(preview,"─   标题区   ─",11,0xbbffffff,TC,-1,24,0,0);
@@ -187,17 +198,28 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         int usable=root.getHeight()-root.getPaddingTop()-root.getPaddingBottom()-dp(176);
         int width=root.getWidth()-root.getPaddingLeft()-root.getPaddingRight();
         if(usable<=0||width<=0)return;
-        choose.setMaxWidth(Math.max(dp(80),width-dp(196)));
+        // A layout callback runs again whenever a child requests layout. Re-applying
+        // unchanged dimensions in that callback forces continuous remeasurement.
+        int maxChoose=Math.max(dp(80),width-dp(196));
+        if(choose.getMaxWidth()!=maxChoose) choose.setMaxWidth(maxChoose);
         boolean picked=fromLocal&&!scanning;
         int w=picked?width:Math.min(width,usable*9/16);
         int h=picked?usable:w*16/9;
+        int maxBadge=Math.max(dp(52),w-dp(reviewing?24:128));
+        if(badge.getMaxWidth()!=maxBadge) badge.setMaxWidth(maxBadge);
         FrameLayout.LayoutParams box=(FrameLayout.LayoutParams)preview.getLayoutParams();
-        box.width=w;box.height=h;box.topMargin=dp(52)+(usable-h)/2;
-        preview.setLayoutParams(box);
+        int top=dp(52)+(usable-h)/2;
+        if(box.width!=w || box.height!=h || box.topMargin!=top){
+            box.width=w;box.height=h;box.topMargin=top;
+            preview.setLayoutParams(box);
+        }
         // Leave the whole picture visible, including subtitles at the bottom of a vertical clip.
         FrameLayout.LayoutParams video=(FrameLayout.LayoutParams)replay.getLayoutParams();
-        video.topMargin=video.bottomMargin=picked?dp(48):0;
-        replay.setLayoutParams(video);
+        int margin=picked?dp(48):0;
+        if(video.topMargin!=margin || video.bottomMargin!=margin){
+            video.topMargin=video.bottomMargin=margin;
+            replay.setLayoutParams(video);
+        }
         preview.setBackgroundColor(picked?INK:Color.BLACK);
         guide.setY(h*.13f-dp(12));
         subtitle.setY(h*.76f-dp(12));
@@ -246,13 +268,46 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         long last=updates.prefs.getLong("backup",0);
         String backup="加密备份"+(last>0?"  ·  "+android.text.format.DateFormat.format("MM/dd HH:mm",last):"");
         new AlertDialog.Builder(this).setTitle(getTitle()+"  ·  "+updates.version)
-                .setItems(new String[]{"检查更新  ·  GitHub",backup,"从备份恢复","电脑连接","同网直传"},(d,i)->{
+                .setItems(new String[]{"检查更新  ·  GitHub",backup,"从备份恢复","电脑连接","同网直传",
+                        "视频画质  ·  "+quality().label},(d,i)->{
                     if(i==0)updates.check(true);
                     if(i==1)backups.export(null);
                     if(i==2)backups.restore();
                     if(i==3)pair();
                     if(i==4)wifi();
+                    if(i==5)chooseQuality();
                 }).setNegativeButton("返回",null).show();
+    }
+    void chooseQuality(){
+        if(!resumed||busy||scanning||lens.recording())return;
+        if(replay.isPlaying()){
+            replay.pause();
+            if(!fromLocal)help.setText("点击画面继续播放");
+        }
+        new QualitySheet(this);
+    }
+    void applyQuality(VideoQuality mode){
+        if(!resumed||busy||scanning||lens.recording())return;
+        if(fromLocal){local.changeQuality(mode);return;}
+        Link.prefs(this).edit().putString("quality",mode.name()).apply();
+        if(reviewing){toast("下次使用"+mode.label+"，当前草稿不变");return;}
+        open();
+        int actual=lens.shortSide();
+        if(actual>0 && actual!=mode.side)toast("本镜头使用 "+actual+"P 录制，保留"+mode.label+"档的码率");
+    }
+    void showSizes(){
+        if(fromLocal) {
+            measurements.setText(VideoInfo.preview(local.info(),local.picked.length(),previewSide));
+        } else {
+            badge.setText((previewSide>0?previewSide+"P":"录制草稿")+"  ·  "+VideoInfo.size(draft.length()));
+        }
+    }
+    void showQuality(){
+        VideoQuality mode=quality();
+        int actual=lens.shortSide();
+        String text=fromLocal?"切换画质":mode.label+" "+(actual>0?actual:mode.side)+"P";
+        qualityButton.setText(text+" ▾");
+        qualityButton.setContentDescription("视频画质，"+text);
     }
     void wifi(){
         EditText ip=new EditText(this);
@@ -314,9 +369,10 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
             } else if(!scanning && fromLocal) {
                 playback.tick();
             } else if(!scanning && !reviewing && !busy && !local.showingError() && permitted() && lens.ready()){
-                status.setText(Link.paired(CameraActivity.this)?
-                    Transfer.latestMessage(CameraActivity.this):"首次使用请先连接电脑");
-                badge.setText(facing());
+                String info=Link.paired(CameraActivity.this)?
+                    Transfer.latestMessage(CameraActivity.this):"首次使用请先连接电脑";
+                if(!info.contentEquals(status.getText()))status.setText(info);
+                if(!facing().contentEquals(badge.getText()))badge.setText(facing());
             }
             main.postDelayed(this,500);
         }
@@ -332,7 +388,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         if(!fromLocal||busy)return;
         replay.stopPlayback();
         if(local.picked.exists()&&!local.picked.delete())toast("无法清理预览副本，请检查手机存储空间");
-        else Link.prefs(this).edit().remove(VideoImport.PICKED_SOURCE).apply();
+        else local.forget();
         refreshDraft();
     }
     void localReady(boolean ready){
@@ -349,9 +405,12 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         visible(choose,!rec&&!scanning);
         choose.setText(picked?"重新选择":"本地上传");
         visible(title,rec||scanning);
-        visible(badge,!rec&&!scanning);
-        badge.setText(picked?String.format(Locale.ROOT,"本地预览  ·  %.1f MB",local.picked.length()/1e6):
-                check?"原片预览":facing());
+        visible(badge,!rec&&!scanning&&!picked);
+        visible(measurements,picked);
+        visible(qualityButton,!rec&&!scanning&&(!check||picked));
+        previewSide=0;
+        showQuality();
+        if(check)showSizes();else badge.setText(facing());
         visible(playback,picked);
         playback.reset(0);
         visible(help,!picked);
@@ -377,7 +436,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         bg.setLayerInset(0,gap,gap,gap,gap);
         record.setBackground(bg);
         record.setContentDescription(rec?"停止录制":"开始录制");
-        title.setText(scanning?"扫码配对":"录制中");
+        title.setText(scanning?"扫码配对":"录制中  ·  "+lens.shortSide()+"P");
         playable=false;
         action.setEnabled(!picked);
         action.setAlpha(picked?.45f:1f);
@@ -409,6 +468,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
                 if(lens.recording())finishClip();else lens.close();
                 toast("相机被占用，请稍后重试");
             });
+            showQuality();
         }catch(Exception ex){
             lens.close();status.setText("相机暂不可用，点录制键重试");
         }
@@ -448,9 +508,11 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         action.cancelPendingInputEvents();
         replay.stopPlayback();
         boolean keepRecording=fromLocal&&draft.length()>0;
-        if(!Transfer.submit(this,fromLocal?local.picked:draft,fromLocal?local.original():"")){
+        JSONObject info=fromLocal?local.info():VideoInfo.measured(previewSide);
+        if(!Transfer.submit(this,fromLocal?local.picked:draft,fromLocal?local.original():"",info)){
             toast("无法加入队列，原片已保留");open();return;
         }
+        if(fromLocal)local.forget();
         toast(keepRecording?"本地视频已加入队列，录制草稿仍保留":"原片已保留，点「发送记录」看实时进度");
         if(keepRecording){
             // Taps can already be queued on the activity while the dialog is opening.

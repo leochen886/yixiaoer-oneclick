@@ -72,8 +72,22 @@ public class VideoQualityTest {
             assert prepared.file.length()==Math.min(bytes,input.length);
             assert prepared.converted==(bytes<input.length);
             assert prepared.shortSide==(bytes<input.length?720:1080);
+            JSONObject info=VideoInfo.imported(prepared,VideoQuality.FAST,3900);
+            String description=VideoInfo.preview(info,prepared.file.length(),0);
+            assert description.startsWith(prepared.shortSide+"P"):description;
+            assert description.split("\n").length==2:description;
+            assert description.contains("准备 3.9 秒"):description;
+            assert description.contains("省 74%")==prepared.converted:description;
+            assert info.getString("mode").equals("FAST") && info.getInt("shortSide")==prepared.shortSide;
+            assert info.getLong("sourceBytes")==input.length;
             assert prepared.file.delete();
         }
+        assert VideoInfo.size(991679).equals("0.99 MB");
+        assert VideoInfo.size(1971339).equals("1.97 MB");
+        assert VideoInfo.preview(new JSONObject(),1000000,1080).equals("1080P · 1.00 MB\n本地预览");
+        assert !VideoInfo.preview(VideoInfo.imported(
+                new VideoImport.Prepared(null,1234000,true,480),VideoQuality.LITE,500),1470000,0)
+                .contains("省"):"a mandatory compatibility pass may produce a larger file";
         assert dir.list().length==0;
         System.out.println("Capture profiles, single-pass import and size guard OK");
     }
