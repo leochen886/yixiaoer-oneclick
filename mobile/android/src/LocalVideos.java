@@ -159,10 +159,11 @@ final class LocalVideos {
                 if(fd==null) throw new IOException();
                 try(InputStream input=fd.createInputStream()) {
                     MessageDigest hash=MessageDigest.getInstance("SHA-256");
-                    stage=VideoImport.prepare(a.getFilesDir(),new DigestInputStream(input,hash),fd.getLength(),
-                            this::update,LocalVideos::inspect,(source,output,video)->{
-                                new VideoConverter(a,signal,output,this::converting).convert(source,video);
-                            });
+                    VideoImport.Prepared prepared=VideoImport.prepare(a.getFilesDir(),new DigestInputStream(input,hash),
+                            fd.getLength(),this::update,LocalVideos::inspect,
+                            VideoQuality.read(Link.prefs(a).getString("quality","")),(source,output,plan)->
+                                new VideoConverter(a,signal,output,this::converting).convert(source,plan));
+                    stage=prepared.file;
                     // Match one original across all qualities, including an unchanged AVC file.
                     sourceHash=Link.hex(hash.digest());
                 }
@@ -210,6 +211,7 @@ final class LocalVideos {
         MediaExtractor extractor=new MediaExtractor();
         String video=null,audio=null;
         long videoUs=0,audioUs=0;
+        int width=0,height=0;
         try {
             extractor.setDataSource(file.getPath());
             for(int i=0;i<extractor.getTrackCount();i++) {
@@ -217,12 +219,16 @@ final class LocalVideos {
                 String mime=track.getString(MediaFormat.KEY_MIME);
                 if(mime==null) continue;
                 long duration=track.containsKey(MediaFormat.KEY_DURATION)?track.getLong(MediaFormat.KEY_DURATION):0;
-                if(video==null && mime.startsWith("video/")) {video=mime;videoUs=duration;}
+                if(video==null && mime.startsWith("video/")) {
+                    video=mime;videoUs=duration;
+                    if(track.containsKey(MediaFormat.KEY_WIDTH)) width=track.getInteger(MediaFormat.KEY_WIDTH);
+                    if(track.containsKey(MediaFormat.KEY_HEIGHT)) height=track.getInteger(MediaFormat.KEY_HEIGHT);
+                }
                 if(audio==null && mime.startsWith("audio/")) {audio=mime;audioUs=duration;}
             }
         } catch(IOException | RuntimeException e) {
             throw new VideoImport.Invalid("无法识别视频，请选择完整的 MP4 文件。");
         } finally { extractor.release(); }
-        return new VideoImport.Tracks(video,audio,videoUs,audioUs);
+        return new VideoImport.Tracks(video,audio,videoUs,audioUs,width,height);
     }
 }

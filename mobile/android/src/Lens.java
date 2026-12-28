@@ -20,6 +20,7 @@ final class Lens {
     private Camera cam;
     private Camera.CameraInfo info;
     private Camera.Size video;
+    private VideoQuality quality;
     private MediaRecorder recorder;
     private long lastScan;
     private volatile boolean reading;
@@ -29,19 +30,21 @@ final class Lens {
     boolean recording(){ return recorder!=null; }
     boolean ready(){ return cam!=null; }
 
-    private static Camera.Size size(List<Camera.Size> choices,int limit) throws IOException {
+    int shortSide(){return cam!=null && video!=null?video.height:0;}
+
+    private static Camera.Size size(List<Camera.Size> choices,VideoQuality quality) throws IOException {
         Camera.Size best=null;
-        double score=Double.MAX_VALUE;
+        double score=Double.POSITIVE_INFINITY;
         for(Camera.Size s: choices) {
-            if(s.width>limit || s.height>1080 || s.width<s.height) continue;
-            double diff=Math.abs(16.0/9-s.width/(double)s.height)*10000 + (limit-s.width);
+            double diff=quality.cameraScore(s.width,s.height);
             if (diff<score) { score=diff; best=s; }
         }
         if(best==null) throw new IOException("相机没有合适的分辨率");
         return best;
     }
-    void open(TextureView view,boolean back,Consumer<String> scan, Runnable failed) throws IOException {
+    void open(TextureView view,boolean back,VideoQuality quality,Consumer<String> scan,Runnable failed) throws IOException {
         close();
+        this.quality=quality;
         info=new Camera.CameraInfo();
         int id=0;
         for(;id<Camera.getNumberOfCameras();id++){
@@ -53,8 +56,8 @@ final class Lens {
         cam.setErrorCallback((e,c)->ui.post(()->{if(c==cam)failed.run();}));
         Camera.Parameters params=cam.getParameters();
         List<Camera.Size> sizes=params.getSupportedVideoSizes();
-        Camera.Size preview=size(params.getSupportedPreviewSizes(),1280);
-        video=size(sizes==null?params.getSupportedPreviewSizes():sizes,1920);
+        Camera.Size preview=size(params.getSupportedPreviewSizes(),VideoQuality.FAST);
+        video=size(sizes==null?params.getSupportedPreviewSizes():sizes,quality);
         if(sizes==null && scan==null)preview=video;
         params.setPreviewSize(preview.width, preview.height);
         List<String> focus=params.getSupportedFocusModes();
@@ -92,10 +95,10 @@ final class Lens {
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
             r.setVideoSize(video.width,video.height);
             r.setVideoFrameRate(30);
-            r.setVideoEncodingBitRate(video.width>=1920?8000000:4800000);
+            r.setVideoEncodingBitRate(quality.recordBitrate(video.width));
             r.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
             r.setAudioChannels(1);
-            r.setAudioEncodingBitRate(128000);
+            r.setAudioEncodingBitRate(VideoQuality.AUDIO_BITRATE);
             r.setAudioSamplingRate(44100);
             r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
             boolean front=info.facing==Camera.CameraInfo.CAMERA_FACING_FRONT;

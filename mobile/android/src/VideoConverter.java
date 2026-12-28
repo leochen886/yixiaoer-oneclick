@@ -7,6 +7,7 @@ import android.util.Log;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Clock;
+import androidx.media3.effect.Presentation;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.transformer.*;
@@ -27,7 +28,8 @@ final class VideoConverter implements Transformer.Listener {
     private MediaItem media;
     private Transformer transformer;
     private VideoImport.Invalid failure;
-    private boolean complete,retried,convertVideo;
+    private boolean complete,retried;
+    private VideoImport.Export plan;
 
     VideoConverter(Context context,CancellationSignal signal,File output,IntConsumer progress) {
         this.context=context.getApplicationContext();
@@ -46,21 +48,32 @@ final class VideoConverter implements Transformer.Listener {
             choices.removeIf(codec->failedDecoder.equals(codec.name));
             return choices;
         });
-        return new Transformer.Builder(context)
+        Transformer.Builder builder=new Transformer.Builder(context)
                 .setAssetLoaderFactory(new ExoPlayerAssetLoader.Factory(context,decoders.build(),Clock.DEFAULT))
                 .setLooper(handler.getLooper()).setUsePlatformDiagnostics(false)
                 .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
-                .setMaxDelayBetweenMuxerSamplesMs(30000).addListener(this).build();
+                .setMaxDelayBetweenMuxerSamplesMs(30000).addListener(this);
+        if(plan.bitrate>0) {
+            // Also forces re-encoding of large AVC clips already at the target dimensions.
+            VideoEncoderSettings settings=new VideoEncoderSettings.Builder().setBitrate(plan.bitrate).build();
+            builder.setEncoderFactory(new DefaultEncoderFactory.Builder(context)
+                    .setRequestedVideoEncoderSettings(settings).setEnableFallback(true).build());
+        }
+        return builder.build();
     }
     private void start(String failedDecoder) {
         signal.throwIfCanceled();
         progress.accept(failedDecoder==null?-1:-2);
         transformer=create(failedDecoder);
-        if(convertVideo) {
+        if(plan.video) {
             // An export callback includes internal effects. Always rebuild from the input on retry.
-            EditedMediaItem item=new EditedMediaItem.Builder(media).build();
+            EditedMediaItem.Builder item=new EditedMediaItem.Builder(media);
+            if(plan.resizeTo>0) {
+                Presentation size=Presentation.createForShortSide(plan.resizeTo).copyWithUnsetSideRoundedTo(2);
+                item.setEffects(new Effects(Collections.emptyList(),Collections.singletonList(size)));
+            }
             Composition movie=new Composition.Builder(EditedMediaItemSequence.withAudioAndVideoFrom(
-                    Collections.singletonList(item)))
+                    Collections.singletonList(item.build())))
                     .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL).build();
             transformer.start(movie,output.getAbsolutePath());
         } else {
@@ -69,9 +82,9 @@ final class VideoConverter implements Transformer.Listener {
         }
         handler.post(tick);
     }
-    void convert(File source,boolean convertVideo) throws IOException,InterruptedException {
+    void convert(File source,VideoImport.Export plan) throws IOException,InterruptedException {
         try {
-            this.convertVideo=convertVideo;
+            this.plan=plan;
             media=new MediaItem.Builder().setUri(Uri.fromFile(source))
                     .setMimeType(MimeTypes.VIDEO_MP4).build();
             start(null);

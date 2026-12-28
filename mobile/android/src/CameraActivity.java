@@ -31,6 +31,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
     long started;
     int angle;
     boolean back, scanning, resumed, busy, reviewing, denied, fromLocal, playable;
+    VideoQuality quality(){return VideoQuality.read(Link.prefs(this).getString("quality",""));}
     int dp(float d){return (int)(d*getResources().getDisplayMetrics().density+.5);}
     void toast(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
     GradientDrawable pill(int color,int radius){
@@ -404,7 +405,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
         }
         if(!live.isAvailable())return;
         try{
-            lens.open(live,scanning||back,scanning?this::code:null,()->{
+            lens.open(live,scanning||back,quality(),scanning?this::code:null,()->{
                 if(lens.recording())finishClip();else lens.close();
                 toast("相机被占用，请稍后重试");
             });

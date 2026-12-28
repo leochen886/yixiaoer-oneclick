@@ -15,7 +15,29 @@ final class VideoImport {
     }
     interface Progress { void update(long bytes,long total); }
     interface Inspector { Tracks inspect(File video) throws IOException; }
-    interface Converter { void convert(File source,File output,boolean convertVideo) throws IOException,InterruptedException; }
+    interface Converter { void convert(File source,File output,Export plan) throws IOException,InterruptedException; }
+
+    static final class Export {
+        final boolean video;
+        final int resizeTo,bitrate;
+        Export(boolean video,int resizeTo,int bitrate) {
+            this.video=video;
+            this.resizeTo=resizeTo;
+            this.bitrate=bitrate;
+        }
+    }
+    static final class Prepared {
+        final File file;
+        final long originalBytes;
+        final boolean converted;
+        final int shortSide;
+        Prepared(File file,long originalBytes,boolean converted,int shortSide) {
+            this.file=file;
+            this.originalBytes=originalBytes;
+            this.converted=converted;
+            this.shortSide=shortSide;
+        }
+    }
 
     static void checkSize(long size,long space) throws Invalid {
         if(size>Delivery.LIMIT) throw new Invalid("视频超过 8 GB，请剪短后再选。");
@@ -45,9 +67,11 @@ final class VideoImport {
     static final class Tracks {
         final String video,audio;
         final long videoUs,audioUs;
-        Tracks(String video,String audio,long videoUs,long audioUs) {
+        final int shortSide;
+        Tracks(String video,String audio,long videoUs,long audioUs,int width,int height) {
             this.video=video; this.audio=audio;
             this.videoUs=videoUs; this.audioUs=audioUs;
+            this.shortSide=Math.min(width,height);
         }
         // Missing media can't be repaired by changing the encoding. Never invent an audio track.
         boolean compatible() throws Invalid {
@@ -57,6 +81,15 @@ final class VideoImport {
             if(durationUs<=0) throw new Invalid("无法读取视频时长，请检查视频是否完整。");
             if(durationUs>=86400000000L) throw new Invalid("请选择短于 24 小时的视频。");
             return "video/avc".equals(video) && "audio/mp4a-latm".equals(audio);
+        }
+        Export export(VideoQuality quality,long bytes) throws Invalid {
+            boolean compatible=compatible();
+            boolean compress=quality.worthEncoding(bytes,videoUs>0?videoUs:audioUs);
+            boolean videoNeeded=compress || !"video/avc".equals(video);
+            if(compatible && !compress) return null;
+            boolean target=videoNeeded && quality!=VideoQuality.HD;
+            return new Export(videoNeeded,target && shortSide>quality.side?quality.side:0,
+                    target?quality.bitrate:0);
         }
         void verify(Tracks output) throws Invalid {
             if(!output.compatible()) throw new Invalid("手机未能生成 H.264 画面和 AAC 声音，请换一条视频。");
@@ -82,7 +115,8 @@ final class VideoImport {
     }
 
     /** Caller owns input and, on success, the returned staging file. Never use a provider's file name. */
-    static File prepare(File dir,InputStream input,long length,Progress progress,Inspector inspector,Converter converter)
+    static Prepared prepare(File dir,InputStream input,long length,Progress progress,Inspector inspector,
+                            VideoQuality quality,Converter converter)
             throws IOException,InterruptedException {
         Delivery.check();
         long space=dir.getUsableSpace();
@@ -111,23 +145,33 @@ final class VideoImport {
             Delivery.check();
             checkContainer(stage);
             Tracks source=inspector.inspect(stage);
-            if(!source.compatible()) {
+            Export plan=source.export(quality,copied);
+            boolean converted=false;
+            int shortSide=source.shortSide;
+            if(plan!=null) {
                 Delivery.check();
                 File output=File.createTempFile("video-pick-",".part",dir);
                 try {
                     checkExport(output);
-                    converter.convert(stage,output,!"video/avc".equals(source.video));
+                    converter.convert(stage,output,plan);
                     Delivery.check();
                     checkExport(output);
                     checkContainer(output);
-                    source.verify(inspector.inspect(output));
+                    Tracks actual=inspector.inspect(output);
+                    source.verify(actual);
                     Delivery.check();
-                    accept(output,stage);
+                    // A device may exceed the requested bitrate. Only a required
+                    // format conversion can justify sending more than we started with.
+                    if(output.length()<copied || !source.compatible()) {
+                        accept(output,stage);
+                        shortSide=actual.shortSide;
+                        converted=true;
+                    }
                 } finally { output.delete(); }
             }
             Delivery.check();
             success=true;
-            return stage;
+            return new Prepared(stage,copied,converted,shortSide);
         } finally { if(!success) stage.delete(); }
     }
 
