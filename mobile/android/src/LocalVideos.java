@@ -161,9 +161,10 @@ final class LocalVideos {
                     MessageDigest hash=MessageDigest.getInstance("SHA-256");
                     stage=VideoImport.prepare(a.getFilesDir(),new DigestInputStream(input,hash),fd.getLength(),
                             this::update,LocalVideos::inspect,(source,output,video)->{
-                                sourceHash=Link.hex(hash.digest());
                                 new VideoConverter(a,signal,output,this::converting).convert(source,video);
                             });
+                    // Match one original across all qualities, including an unchanged AVC file.
+                    sourceHash=Link.hex(hash.digest());
                 }
             } catch(VideoImport.Invalid e) { failure=e.getMessage(); }
             catch(InterruptedException | OperationCanceledException e) { failure="已取消读取。"; }

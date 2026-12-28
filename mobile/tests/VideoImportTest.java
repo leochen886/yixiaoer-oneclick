@@ -118,6 +118,14 @@ public class VideoImportTest {
         assert !VideoImport.sameUpload(sent,pcPin,pcPin);
         assert !VideoImport.sameUpload(sent,original,original);
         assert !VideoImport.sameUpload(new JSONObject(),"","");
+        // Before quick send, a compatible gallery file had only a wire checksum.
+        // Choosing a smaller quality now must not publish that original twice.
+        JSONObject legacy=new JSONObject().put("sha",original).put("received",true).put("finished",true);
+        assert VideoImport.sameUpload(legacy,original,pcPin):"missing original-size receipt after switching quality";
+        legacy.put("sourcePin",original);
+        assert !VideoImport.sameUpload(legacy,original,pcPin);
+        assert VideoImport.sameUpload(legacy,original,original);
+        assert !VideoImport.sameUpload(legacy,"",original);
         sent.put("finished",true);
         assert !VideoImport.sameUpload(sent,original,pcPin);
         sent.put("paused",true);

@@ -34,8 +34,11 @@ final class VideoImport {
         return tag.equals(sourceTag(copy,original))?original:"";
     }
     static boolean sameUpload(JSONObject job,String original,String pin) {
-        return !original.isEmpty() && !pin.isEmpty() && original.equals(job.optString("sourceSha"))
-                && pin.equals(job.optString("sourcePin")) && (!job.optBoolean("finished")
+        // Older unconverted MP4s only recorded the wire digest. A smaller re-encode
+        // has a different digest on the PC, so catch that original here as well.
+        return !original.isEmpty() && !pin.isEmpty()
+                && original.equals(job.optString("sourceSha",job.optString("sha")))
+                && pin.equals(job.optString("sourcePin",pin)) && (!job.optBoolean("finished")
                 || job.optBoolean("received") || job.optBoolean("paused"));
     }
 
